@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-333 (plan `large-files.md` §5): files this device pulls, one row per
+//! TASK-333: files this device pulls, one row per
 //! file in `file_transfers`. The node decides; the row only remembers where
 //! the pull stands, so a restart or a broken Link resumes at
 //! `next_segment`.
@@ -408,7 +408,7 @@ impl Store {
     }
 
     /// Whether this device sent `file_id` to `dest` in a message that is
-    /// not deleted: the right to pull it (plan §3.3).
+    /// not deleted: the right to pull it.
     pub fn file_sent_to(
         &self,
         file_id: &[u8; FILE_ID_LEN],

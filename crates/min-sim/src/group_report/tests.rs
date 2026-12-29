@@ -7,10 +7,10 @@ fn n(i: u32) -> NodeId {
 
 /// Owner 0 with members 1, 2, 3; one post from 0 at 1 000 ms.
 fn one_post() -> GroupLedger {
-    let mut ledger = GroupLedger::default();
-    ledger.created(n(0), &[n(1), n(2), n(3)]);
-    ledger.posted(n(0), Some("g-0-1000".into()), 1_000);
-    ledger
+    let mut posts = GroupLedger::default();
+    posts.created(n(0), &[n(1), n(2), n(3)]);
+    posts.posted(n(0), Some("g-0-1000".into()), 1_000);
+    posts
 }
 
 #[test]

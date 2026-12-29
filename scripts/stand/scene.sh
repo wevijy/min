@@ -1,6 +1,6 @@
 #!/usr/bin/env zsh
 # SPDX-License-Identifier: Apache-2.0
-# One stand scene, one call (TASK-821, plans/hardware-stand.md §2.1).
+# One stand scene, one call (TASK-821).
 #
 # usage: scripts/stand/scene.sh <scene> [--apk PATH] [--serial A=<serial>] [--serial B=<serial>]
 #                               [--set KEY=VALUE ...] [--out DIR]
@@ -19,7 +19,7 @@
 # arm that must go red: an unreachable threshold, or `--set journal=<path>`
 # naming a journal that is not there (`FAIL: прибор пуст`).
 #
-# Personal phones (plan §1.1): only Min is touched — its screens while it is
+# Personal phones: only Min is touched — its screens while it is
 # on top (ui.py checks that before every dump), its own logcat (`--pid`), its
 # files through `run-as`, `dumpsys` with Min's package name, getprop for the
 # frame, force-stop and start of Min. The log buffers are not cleared: logcat

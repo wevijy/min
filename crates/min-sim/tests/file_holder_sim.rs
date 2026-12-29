@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-336 (`plans/large-files.md` §6.1, stage S7): a file reaches a
+//! TASK-336: a file reaches a
 //! recipient whose sender has left, through the propagation node that holds
 //! it, on the simulated network.
 //!

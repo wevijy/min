@@ -28,8 +28,7 @@ internal fun NetKind.fits(mark: NetMark?): Boolean = when (mark) {
 }
 
 /**
- * TASK-776: the order to try a node's [profiles] in
- * (`plans/transport-candidates-2026-12.md` §7.3): the one that worked last on this
+ * TASK-776: the order to try a node's [profiles] in: the one that worked last on this
  * network ([remembered], its `host:port`), then those whose mark fits [kind], then
  * the rest — each group in the link's order. A road with another mark goes last
  * rather than away: a late try is better than none.

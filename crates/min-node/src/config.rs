@@ -227,8 +227,7 @@ pub const DEFAULT_BUNDLE_SERVE_MEMBER_ANSWERS_PER_LINK: u32 = 16;
 /// A phone's answers about members of its groups in all, about 450 KB.
 pub const DEFAULT_BUNDLE_SERVE_MEMBER_ANSWERS: u32 = 64;
 
-/// Section `[bundle_serve]`: what a node answers about bundles per window
-/// (plan `pq-pair-envelope.md` §3.0, "serve limits"). The numbers are
+/// Section `[bundle_serve]`: what a node answers about bundles per window. The numbers are
 /// initial; arm (e) closes them.
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields, default)]

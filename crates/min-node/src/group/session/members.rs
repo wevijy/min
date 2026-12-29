@@ -580,7 +580,7 @@ impl GroupRegistry {
 
     /// Whether `dest` is a known member of any group held here, by the rule
     /// of [`Self::known_member_dests`]: the `CoMember` trust of a pair
-    /// sender (`plans/pq-pair-envelope.md` §6).
+    /// sender.
     pub fn shares_a_group_with(&self, dest: &[u8; ADDRESS_LEN]) -> bool {
         self.groups
             .keys()
@@ -589,8 +589,7 @@ impl GroupRegistry {
 
     /// Whether `a` and `b` are both known members of one group held here, by
     /// the rule of [`Self::known_member_dests`]: a phone hands a member's
-    /// bundle only to a member of the same group (`plans/pq-pair-envelope.md`
-    /// §3.0, "who is given a foreign bundle").
+    /// bundle only to a member of the same group.
     pub fn share_a_group(&self, a: &[u8; ADDRESS_LEN], b: &[u8; ADDRESS_LEN]) -> bool {
         self.groups.keys().any(|group_id| {
             let members = self.known_member_dests(group_id);
@@ -599,8 +598,7 @@ impl GroupRegistry {
     }
 
     /// The known members of every group held here that `peer` is a known
-    /// member of, `peer` left out, sorted: whom to ask for `peer`'s bundle
-    /// (`plans/pq-pair-envelope.md` §3.0, source order item 3). The owner of
+    /// member of, `peer` left out, sorted: whom to ask for `peer`'s bundle. The owner of
     /// a group may be this node.
     pub fn co_members_of(&self, peer: &[u8; ADDRESS_LEN]) -> Vec<[u8; ADDRESS_LEN]> {
         let mut out: Vec<[u8; ADDRESS_LEN]> = self

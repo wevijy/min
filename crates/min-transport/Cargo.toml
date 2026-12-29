@@ -46,10 +46,10 @@ openssl = { version = "0.10", optional = true }
 tokio-openssl = { version = "0.6", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# BSD-2-Clause (NOTICE). User consent 2026-10-25 covers exactly this version
-# and the transitive crates listed in `plans/cli-ble-peer-linux.md` §2.4.
+# BSD-2-Clause (NOTICE). Pinned: this version and its transitive crates
+# were reviewed on 2026-10-25; a bump needs a new review.
 bluer = { version = "=0.17.4", features = ["bluetoothd"], optional = true }
-# Already a dependency of `bluer` (§2.4); used directly for its streams.
+# Already a dependency of `bluer`; used directly for its streams.
 futures = { version = "0.3", optional = true }
 
 [dev-dependencies]

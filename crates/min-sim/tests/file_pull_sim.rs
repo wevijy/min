@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-333 (`plans/large-files.md` §3.3, §4): a file sent by reference is
+//! TASK-333: a file sent by reference is
 //! pulled segment by segment over the recipient's own Link and resumes after
 //! a break, on the simulated network.
 //!

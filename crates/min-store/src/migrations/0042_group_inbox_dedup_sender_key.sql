@@ -1,4 +1,4 @@
--- TASK-170 stage 1 (plans/pq-pair-envelope.md §5, step 4): the dedup key
+-- TASK-170 stage 1: the dedup key
 -- names the sender by its key, not by the author dest of 0041.
 --
 -- `sender` is the dest the node shows as the author. For a member whose

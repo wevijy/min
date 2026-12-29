@@ -284,7 +284,7 @@ pub(super) async fn begin_secure_establish<T: Transport>(
         // TASK-598: a contact with a rendezvous secret is found by path
         // request first, however well its identity is known: a
         // `LinkRequest` sent blind dies at the first relay that never saw
-        // the responder's key (plan §0.1 P6).
+        // the responder's key.
         PqReadiness::Bound(identity) if seeker.rendezvous.has(&dest_hash) => {
             if pending_ratchet_links
                 .values()

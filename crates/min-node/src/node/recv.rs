@@ -156,7 +156,7 @@ pub(super) async fn on_path_request<T: Transport>(
         );
         let bytes = raw.len() as u64;
         if state.announce.announce_limiter.can_send(now_pr, bytes) {
-            // TASK-609 (plan §0.1 П10): only the neighbour that asked hears
+            // TASK-609: only the neighbour that asked hears
             // the answer. Broadcast, every neighbour learned that this node
             // answers on the address, and could recognise it until the
             // period turns.

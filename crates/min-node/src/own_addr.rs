@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! TASK-597: the one place that answers "is this address ours, and as
-//! what?" (`plans/unlinkable-addresses.md` §0.1 P5).
+//! what?".
 //!
 //! Before it five sites compared a destination hash with the node's own
 //! hashes, each in its own way, and one of them alone knew about hosted

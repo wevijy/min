@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Puts a Min node on a person's server over SSH (TASK-877,
-//! `plans/node-install-from-app.md`).
+//! Puts a Min node on a person's server over SSH (TASK-877).
 //!
 //! Two connections: [`server_key`] learns the server's host key and sends
 //! nothing of the person's; [`install`] demands that very key, logs in, sends

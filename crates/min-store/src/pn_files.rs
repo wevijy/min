@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-336 (plan `large-files.md` §6.1, stage S7): sealed files a
+//! TASK-336: sealed files a
 //! propagation node holds for offline recipients.
 //!
 //! The node has no key to these files and no message names them, so they

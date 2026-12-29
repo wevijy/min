@@ -59,7 +59,7 @@ pub(super) async fn on_path_retry<T: Transport>(
             continue;
         };
         let bytes = wire.len() as u64;
-        // TASK-609 (plan §0.1 П10): each neighbour that asked gets its own
+        // TASK-609: each neighbour that asked gets its own
         // copy, paid from the same budget; nobody else hears it.
         for via in owed.askers {
             if !state.announce.announce_limiter.can_send(now_pa, bytes) {

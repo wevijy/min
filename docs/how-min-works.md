@@ -906,8 +906,7 @@ Measure on the side where the mechanism lives.
   until it is rebuilt:** a contact added by a bare address is not reached
   at all — neither directly nor through a storage node, since such a node
   no longer asks for mail filed under its permanent address — and groups
-  do not find their members
-  (`plans/unlinkable-addresses.md`). A contact of the pair can still tell
+  do not find their members. A contact of the pair can still tell
   that the person is in reach, on the pair's addresses, until the contact
   is deleted.
 - **A contact next to the phone is found by tags, a stranger is counted.**

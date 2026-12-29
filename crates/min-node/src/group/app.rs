@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The MLS plaintext of a live group message (`plans/pq-pair-envelope.md`
-//! §5): `GROUP_APP_VER` (1 byte) ‖ `msg_ts_ms` (8 bytes BE) ‖ body.
+//! The MLS plaintext of a live group message: `GROUP_APP_VER` (1 byte) ‖ `msg_ts_ms` (8 bytes BE) ‖ body.
 //!
 //! The stamp is set once, when the message is first sent, and every copy
 //! carries it: dedup needs it, because one message may arrive both live and

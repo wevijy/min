@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-336 (`plans/large-files.md` §6.1, stage S7): a propagation node
+//! TASK-336: a propagation node
 //! holds a file for a recipient whose sender has gone, over full
 //! `node_loop`s on loopback TCP.
 //!

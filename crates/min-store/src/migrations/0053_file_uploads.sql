@@ -1,4 +1,4 @@
--- TASK-336 (plan large-files.md §6.1, stage S7): the sender's side of a file
+-- TASK-336: the sender's side of a file
 -- held by a propagation node. One row per file the sender uploads for an
 -- offline recipient; the node's own record is `pn_files`. The row goes with
 -- its file (ON DELETE CASCADE).

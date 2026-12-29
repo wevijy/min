@@ -457,8 +457,7 @@ const SITES: &[Site] = &[
 
 /// Ed25519 formats of the identity key (§3.3): 16 after the upgrade, 17 with
 /// the channel owner binding, 18 with the channel post,
-/// 19 and 20 with the channel invite and join, 21 with the pair binding
-/// (`plans/pq-pair-envelope.md` §3.1), 22 with the contact card's part B.
+/// 19 and 20 with the channel invite and join, 21 with the pair binding, 22 with the contact card's part B.
 const IDENTITY_ED25519_FORMATS: u8 = 22;
 /// Formats of the table no production call signs any more. 12, role
 /// certificates, left with C4; its label is not to be reused.

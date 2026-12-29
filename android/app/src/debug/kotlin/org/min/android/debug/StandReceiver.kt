@@ -17,8 +17,7 @@ import timber.log.Timber
  * TASK-821 K2: the hardware stand's switches inside Min, in the debug build
  * only (`src/debug`, merged into the debug manifest alone). Min has no
  * Bluetooth switch for a person (TASK-579), yet the service takes `ble=false`;
- * without it a scene has no "Wi-Fi only" inside Min (`plans/hardware-stand.md`
- * §2.2). The system radio is never touched.
+ * without it a scene has no "Wi-Fi only" inside Min. The system radio is never touched.
  *
  * ```
  * adb shell am broadcast -a org.min.android.debug.STAND \

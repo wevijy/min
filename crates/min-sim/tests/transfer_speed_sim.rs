@@ -850,7 +850,7 @@ async fn the_speed_table_has_a_row_for_every_medium() {
 /// declare (16 frames), or as the 8 a phone may turn out to have, a pull
 /// loses no frame to the queue: the window stays under the hop's queue.
 /// Before, a window grown past the queue was cut by it on every row
-/// (`plans/transfer-speed-2026-12.md` §4.8: BLE at 8 frames, 1107 drops
+/// (BLE at 8 frames, 1107 drops
 /// on 8 MiB).
 #[tokio::test(start_paused = true)]
 async fn a_window_under_the_queue_loses_no_frame_to_it() {

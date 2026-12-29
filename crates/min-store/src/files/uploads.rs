@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-336 (plan `large-files.md` §6.1, stage S7): files this device
+//! TASK-336: files this device
 //! uploads to a propagation node for a recipient who is away, one row per
 //! file in `file_uploads`. The node keeps where the upload stands
 //! (`pn_files`) and tells it on every question, so this row keeps only

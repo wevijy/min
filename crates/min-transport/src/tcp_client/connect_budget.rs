@@ -2,8 +2,7 @@
 //! TASK-778: how many connections a client opens to one node in a window.
 //!
 //! The summer-2026 TSPU rule freezes TLS for ~120 s when more than three
-//! TLS connections go to one node within 60 s
-//! (`plans/net-rendezvous.md` §3.11.1). The reconnect pause alone does not
+//! TLS connections go to one node within 60 s. The reconnect pause alone does not
 //! keep under it: a node that takes the connection and drops it at once is
 //! retried at 0, 0.5, 1.5, 3.5, 7.5 s — five handshakes in eight seconds.
 //!

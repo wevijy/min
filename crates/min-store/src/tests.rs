@@ -472,7 +472,7 @@ fn migrate_upgrades_v18_to_v19() {
     let _ = std::fs::remove_file(&tmp);
 }
 
-/// `PREKEY-ROTATION` S2, hard cutover (plan §3 D1): a v30 database holding a
+/// `PREKEY-ROTATION` S2, hard cutover: a v30 database holding a
 /// static, seed-derived prekey of a peer. After the upgrade the old key is
 /// gone from the raw column — checked by SQL, not through the API, because
 /// the API would return `None` anyway for a row without the X25519 half —

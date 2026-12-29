@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-684 (plan `user-data-migration.md` §5 M2): a restore that fails
+//! TASK-684: a restore that fails
 //! leaves the account it was replacing as it found it. The new database
 //! and its files are built and opened beside the live store, and take its
 //! place only once all of that succeeded.

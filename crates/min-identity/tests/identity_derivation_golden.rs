@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! TASK-689 (IDENTITY-DERIVATION-GOLDEN): key derivation from the recovery
-//! phrase is frozen forever (`plans/user-data-migration.md` §4.3). A changed
+//! phrase is frozen forever. A changed
 //! HKDF `salt`/`info` string would silently give every user a new address and
 //! make every written-down phrase restore a stranger.
 //!

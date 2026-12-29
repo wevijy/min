@@ -770,7 +770,7 @@ pub struct Metrics {
     /// There was a log line here (`debug!`), but no number: "a neighbour sends into a
     /// dead Link" could be told apart from "there is no traffic" only by grepping the log.
     pub link_data_dropped_no_session: AtomicU64,
-    /// TASK-695 (`plans/user-data-migration.md` §4.2 item 4): a single data
+    /// TASK-695: a single data
     /// packet to one of our addresses on a context the single-packet path does
     /// not read — a newer build's packet. Refused before its body is opened,
     /// so a body that would open under a pair is not read as LXMF either.

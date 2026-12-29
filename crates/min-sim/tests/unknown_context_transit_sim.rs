@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-687 (`plans/user-data-migration.md` §4.2 item 4, M5): an old node and
+//! TASK-687: an old node and
 //! a packet from a newer build.
 //!
 //! The scene is a line S — T — R. S is a bare interface the test drives: it

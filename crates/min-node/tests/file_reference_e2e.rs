@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-332 (`plans/large-files.md` §3.2, §8): a file goes by reference and a
+//! TASK-332: a file goes by reference and a
 //! voice note goes marked, end to end between two full `node_loop`s over
 //! loopback TCP.
 //!

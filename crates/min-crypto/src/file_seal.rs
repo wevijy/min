@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Sealed file, format `MNF1` (TASK-330, `plans/large-files.md` §3.1): one
+//! Sealed file, format `MNF1` (TASK-330): one
 //! format for a file on disk and on the wire.
 //!
 //! The plaintext is cut into chunks of `chunk_len` bytes; every chunk but the

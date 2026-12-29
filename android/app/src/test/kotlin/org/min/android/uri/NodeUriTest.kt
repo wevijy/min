@@ -421,7 +421,7 @@ class NodeUriTest {
         assertEquals(null, nodeShareLink("no port"))
     }
 
-    // ── TASK-776: a list of profiles (plans/transport-candidates-2026-12.md §7) ──
+    // ── TASK-776: a list of profiles ──
 
     private val w = "t1.${"ab".repeat(32)}.16-64.0-32.0-2.15-60"
     private val base = "min://node?h=203.0.113.7&p=24123&w=$w&k=$pin"

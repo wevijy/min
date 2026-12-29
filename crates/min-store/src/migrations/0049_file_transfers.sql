@@ -1,4 +1,4 @@
--- TASK-333 (plan large-files.md §5): a file this device pulls from the peer
+-- TASK-333: a file this device pulls from the peer
 -- whose message referred to it. The row goes with its file (ON DELETE
 -- CASCADE), so a file the GC frees takes its transfer along.
 --

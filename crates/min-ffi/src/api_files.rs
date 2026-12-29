@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Large-file exports of `NodeApi` (TASK-331, plan `large-files.md` §6):
+//! Large-file exports of `NodeApi` (TASK-331):
 //! sealing a picked file into the identity's files directory, reading a range
 //! of it back, deleting it. All three open the store off the async worker; the
 //! node loop is not involved, as in the other store-direct calls.

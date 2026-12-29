@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Hybrid single-packet envelope keyed by a per-pair PQ secret
-//! (`plans/pq-pair-envelope.md` §4, TASK-170 stage 1).
+//! (TASK-170 stage 1).
 //!
 //! Wire layout:
 //! ```text

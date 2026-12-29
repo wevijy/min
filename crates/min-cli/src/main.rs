@@ -995,8 +995,7 @@ fn node_link(
 /// Assembles `min://node?h=&p=&id=&n=` (§3.8.1) from ready parts — a pure
 /// function, separated from [`node_link`] for unit tests without identity/FS.
 ///
-/// TASK-776: `also` are profiles 1… (`plans/transport-candidates-2026-12.md`
-/// §7), written after profile 0 and inheriting its wrapper and pin.
+/// TASK-776: `also` are profiles 1…, written after profile 0 and inheriting its wrapper and pin.
 fn format_node_link(
     host: &str,
     port: u16,
@@ -2223,7 +2222,7 @@ mod tests {
         );
     }
 
-    /// The field arms of plans/cli-ble-peer-linux.md §5.3 reach the radio.
+    /// The arms of the field measurement reach the radio.
     #[test]
     #[cfg(feature = "ble")]
     fn ble_flags_reach_the_radio_config() {

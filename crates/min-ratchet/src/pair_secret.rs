@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Pair transfer: the body that carries a pair seed inside an offline
-//! envelope (`plans/pq-pair-envelope.md` §3.1–3.2, TASK-170 stage 1).
+//! envelope (TASK-170 stage 1).
 //!
 //! ```text
 //! pair_body = 0xC8 || ver = 1 || established_at(8, u64 BE) || pair_seed(32)

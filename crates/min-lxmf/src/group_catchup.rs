@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `min:group_catchup` (TASK-170, `plans/pq-pair-envelope.md` §5): group
+//! `min:group_catchup` (TASK-170): group
 //! messages a member sends one peer outside MLS, over their PQ pair — the
 //! release of a queued message and its resend. Live traffic stays in MLS.
 //!

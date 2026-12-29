@@ -68,7 +68,7 @@ pub fn write_disposition(offset: u16, prepared: bool) -> WriteDisposition {
     }
 }
 
-/// TASK-459, `plans/cli-ble-peer-linux.md` §1.6 (2): the size of the chunks
+/// TASK-459: the size of the chunks
 /// a radio asks the fragmenter for, the largest value that fits one ATT
 /// write or notification at `att_mtu`, further capped by the transport's own
 /// limit (`io_limit`, BlueZ's file descriptor) when known.

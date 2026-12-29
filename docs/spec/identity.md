@@ -610,8 +610,7 @@ bytes.
 
 A single packet to a peer is sealed under a *pair*: a 32-byte secret
 (`PAIR_SEED_LEN`) that the sender chose for that one recipient and handed over
-once, under ML-KEM-1024. The design is in
-[plans/pq-pair-envelope.md](../../plans/pq-pair-envelope.md).
+once, under ML-KEM-1024.
 
 ```
 wire = eph_x25519_pub(32) ‖ hint(8) ‖ AEAD wire (§8.1)

@@ -1,4 +1,4 @@
--- TASK-336 (plan large-files.md §6.1, stage S7): an upload row is written
+-- TASK-336: an upload row is written
 -- when the reference naming its node is, so a queued message rebuilt from
 -- the store names the same node and keeps its bytes. Until the message goes
 -- through the node (or the user taps upload) the row waits: state 4.

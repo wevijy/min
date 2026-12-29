@@ -44,8 +44,7 @@ import org.robolectric.shadows.ShadowDialog
 
 /**
  * TASK-558: a form says why it cannot go on, and says it is working. The
- * button stays live and the reason appears at the field after a press
- * (`ux-ui/references/forms.md`); a long save shows itself and takes no
+ * button stays live and the reason appears at the field after a press; a long save shows itself and takes no
  * second press; a dialog with something typed asks before a stray tap
  * throws it away.
  */

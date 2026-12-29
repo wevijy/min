@@ -1113,7 +1113,7 @@ fn a_co_owner_resigns_and_takes_his_admins_along() {
     }
 }
 
-/// R5 scale, fixed before the run (plan §11): seeds × steps.
+/// R5 scale, fixed before the run: seeds × steps.
 const R5_SEEDS: u64 = 200;
 const R5_STEPS: usize = 30;
 /// Members at most, so that the scene stays at the plan's five-ish nodes.

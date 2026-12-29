@@ -7,7 +7,7 @@
 //! encrypt them to our own epoch 0 and put the raw bytes into `Store::spool_append`. On
 //! foreground (DEK present) `drain` decrypts them and moves them to the inbox.
 //!
-//! TASK-170 step 6 (`plans/pq-pair-envelope.md` §7.4): the seal is the hybrid
+//! TASK-170 step 6: the seal is the hybrid
 //! offline envelope (X25519 ∧ ML-KEM-1024) to the node's own epoch 0 — the
 //! identity's X25519 key and the ML-KEM key derived from its seed. It exists
 //! always, locked included, and rotation never prunes it, so unlocking does

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `min:file` (TASK-332, `plans/large-files.md` §2, §3.2): a reference to a
+//! `min:file` (TASK-332): a reference to a
 //! file the sender sealed into its files directory. The message carries the
 //! reference; the receiver pulls the sealed content over a Link (stage S4).
 //!
@@ -73,7 +73,7 @@ pub const MAX_FILE_REF_NAME_BYTES: usize = 255;
 pub const MAX_FILE_REF_MIME_BYTES: usize = 127;
 
 /// Largest size a reference may declare: 1 TiB. Far above any limit a user
-/// sets (`plans/large-files.md` D1), and low enough that sealed-length
+/// sets, and low enough that sealed-length
 /// arithmetic on it cannot overflow.
 pub const MAX_FILE_REF_SIZE: u64 = 1 << 40;
 

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-776/778: the more roads to a node a link names
-//! (`plans/transport-candidates-2026-12.md` §7): `--also <[host:]port[/wifi|/cell]>`.
+//! TASK-776/778: the more roads to a node a link names: `--also <[host:]port[/wifi|/cell]>`.
 //!
 //! Profile 0 is the link's `h`/`p`; each `--also` is profile `i`, written as
 //! `h<i>=&p<i>=` with an optional network mark `m<i>=`. The wrapper, pin and
@@ -109,7 +108,7 @@ pub(crate) fn check_count(also: &[AlsoProfile]) -> anyhow::Result<()> {
 
 /// Refuse roads on an unwrapped link: without a node key nothing binds a
 /// second road to the node the person approves, and a phone refuses such
-/// a link whole (`plans/transport-candidates-2026-12.md` §7.1).
+/// a link whole.
 pub(crate) fn check_wrapped(also: &[AlsoProfile], wrapped: bool) -> anyhow::Result<()> {
     if !also.is_empty() && !wrapped {
         anyhow::bail!("--also needs the wrapper (`t1`): a plain link carries one road only");

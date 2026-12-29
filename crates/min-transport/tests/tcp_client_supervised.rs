@@ -87,7 +87,7 @@ async fn frames_sent_while_down_are_dropped_and_counted() {
 /// what a TSPU reset after the ClientHello looks like — gets no more than
 /// the connects the window allows. The doubling pause alone reconnects at
 /// 0, 0.5, 1.5, 3.5 and 7.5 s: five TLS handshakes in eight seconds, past
-/// the ">3 TLS in 60 s" freeze (`plans/net-rendezvous.md` §3.11.1).
+/// the ">3 TLS in 60 s" freeze.
 #[tokio::test]
 async fn a_node_that_drops_at_once_gets_no_burst_of_connects() {
     let (addr, accepted) = dropping_node().await;

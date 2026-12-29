@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-170 acceptance in `min-sim` (`plans/pq-pair-envelope.md` §10,
-//! "Acceptance in `min-sim`"): a pair between two nodes that only meet through a
+//! TASK-170 acceptance in `min-sim`: a pair between two nodes that only meet through a
 //! relay.
 //!
 //! Scene: A(0) — relay R(1) — B(2), `line`, R is a transport relay and not an
@@ -2223,8 +2222,8 @@ struct NewMembersOutcome {
 }
 
 /// Bytes delivered (`ok`) since [`NEW_MEMBERS_CREATE_MS`], by mechanism,
-/// counted per edge from the trace and not `bytes_on_wire` (memory
-/// `reference_sim_bytes_on_wire_per_delivery`). A has one neighbour, R, so
+/// counted per edge from the trace and not `bytes_on_wire`, which
+/// counts deliveries. A has one neighbour, R, so
 /// what A sends is what A puts on the air; what reaches A also holds what
 /// R broadcasts to every neighbour.
 #[derive(Default)]

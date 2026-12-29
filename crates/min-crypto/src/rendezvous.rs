@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Rendezvous addresses of a contact pair (`plans/unlinkable-addresses.md`
-//! §3.1, §3.5; TASK-590).
+//! Rendezvous addresses of a contact pair (TASK-590).
 //!
 //! Two contacts share a rendezvous secret. From it each derives, per period,
 //! the address the other listens on and the mailbox address the other
@@ -24,8 +23,7 @@ use crate::hkdf_kdf::derive_array;
 /// Width of a pair's rendezvous secret.
 pub const RENDEZVOUS_SECRET_LEN: usize = 32;
 
-/// How long one rendezvous address lives, seconds. A working value
-/// (`plans/unlinkable-addresses.md` §0): confirmed by the scene that rotates
+/// How long one rendezvous address lives, seconds. A working value: confirmed by the scene that rotates
 /// the address on the wire (TASK-591).
 pub const RENDEZVOUS_PERIOD_SECS: u64 = 3600;
 

@@ -609,7 +609,7 @@ pub(crate) const MIN_FILE_GOT_KEY: &str = "min:file_got";
 /// `x.m4a` is a document.
 pub(crate) const MIN_VOICE_KEY: &str = "min:voice";
 
-/// TASK-686 (`plans/user-data-migration.md` §4.2 item 3, §5 M4): the
+/// TASK-686: the
 /// must-understand mark. Value = msgpack array of str, the names of the
 /// features without which the message cannot be understood. Every other
 /// `min:` key may be skipped by a reader that does not know it; this one

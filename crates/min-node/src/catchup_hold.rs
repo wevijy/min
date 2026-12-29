@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Hold buffer for group catch-ups at X (`plans/pq-pair-envelope.md` §5,
-//! step 5): a catch-up from a sender that is not yet a leaf of a group held
+//! Hold buffer for group catch-ups at X: a catch-up from a sender that is not yet a leaf of a group held
 //! here waits for the Commit that makes it one.
 //!
 //! The caller holds only for a group this node has; a group it lacks opens

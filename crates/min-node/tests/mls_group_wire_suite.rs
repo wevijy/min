@@ -5,8 +5,7 @@
 //! fail-closed.
 //!
 //! Since TASK-170 step 6d an `min:mls_*` message on the single-packet path
-//! goes only under a pair (`pair::send::seal_for_peer`,
-//! `plans/pq-pair-envelope.md` §8). These tests pin that the group path
+//! goes only under a pair (`pair::send::seal_for_peer`). These tests pin that the group path
 //! inherits the same suite and hard cutover. Golden here is structural
 //! (suite-tag + layout) plus a send→wire→receive round-trip; a byte-exact
 //! KAT is impossible (ephemeral X25519 + random 192-bit nonce per message).

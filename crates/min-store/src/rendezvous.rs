@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-590: the rendezvous secret of each contact pair
-//! (`plans/unlinkable-addresses.md` §3.1).
+//! TASK-590: the rendezvous secret of each contact pair.
 //!
 //! One row per contact, in `messages.db`: under SQLCipher with everything
 //! else, the secret itself a sealed cell. The table goes into a backup and a

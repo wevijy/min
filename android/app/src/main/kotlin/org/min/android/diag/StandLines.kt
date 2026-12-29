@@ -22,7 +22,7 @@ enum class LeaveReason {
 
 /**
  * TASK-821 K4: the journal lines the hardware stand reads
- * (`plans/hardware-stand.md` §2.2, `scripts/stand/scenes/`). Journal only:
+ * (`scripts/stand/scenes/`). Journal only:
  * nothing here goes on the wire. A peer is named by its hash, which the
  * journal turns into a pseudonym (`@…`), the way it names peers elsewhere.
  */

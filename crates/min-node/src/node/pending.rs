@@ -45,7 +45,7 @@ pub(super) struct SendRequest {
     pub(super) attach: OutAttach,
 }
 
-/// TASK-332 (`plans/large-files.md` §8): what an outgoing 1-1 message
+/// TASK-332: what an outgoing 1-1 message
 /// carries, owned. The mixes `min_lxmf::Attach` refuses to build — a
 /// reference beside inline content, a voice note beside an image — cannot be
 /// held here either, so every layer between the command and the wire passes

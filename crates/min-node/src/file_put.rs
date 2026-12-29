@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-336 (`plans/large-files.md` §6.1, stage S7): the sender uploads a
+//! TASK-336: the sender uploads a
 //! file's sealed content to a propagation node, so its recipient can pull it
 //! from there while the sender is away.
 //!

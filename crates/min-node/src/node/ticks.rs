@@ -1171,7 +1171,7 @@ pub(super) async fn on_announce_tick<T: Transport>(
 /// would need about 7 GB. A send pulls its addressee's bundle when it waits
 /// for it (`pairs.wait`, `blocked_sends`) and a held message its sender's
 /// (`awaiting_sender_bundle`), each with the storage node behind the owner:
-/// the cost is writers × membership (`plans/pq-pair-envelope.md` §3.0).
+/// the cost is writers × membership.
 pub(super) async fn on_kp_req_retry<T: Transport>(
     clock: Clock,
     me: &Arc<PrivateIdentity>,

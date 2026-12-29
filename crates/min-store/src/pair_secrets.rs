@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Pair secrets at rest (`plans/pq-pair-envelope.md` §6, TASK-170 stage 1).
+//! Pair secrets at rest (TASK-170 stage 1).
 //!
 //! The registry bytes (`min_ratchet::pair_registry::PairRegistry::to_bytes`)
 //! are opaque to the store and live in a sidecar next to the database, for

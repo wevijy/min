@@ -240,7 +240,7 @@ fn signature_over_ver2_material_is_not_a_valid_ver3_part_b() {
     }
 }
 
-/// Hard cutover (plan §3 D1): a part B of the previous version is refused,
+/// Hard cutover: a part B of the previous version is refused,
 /// not half-parsed. The 4963-byte `ver=2` layout fails on length before
 /// anything else; a blob of the new length carrying `ver=2` fails on the
 /// version byte — the length alone must not be what tells them apart.

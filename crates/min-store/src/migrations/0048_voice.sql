@@ -1,4 +1,4 @@
--- TASK-332 (plan large-files.md §8): a voice note is stated, not guessed
+-- TASK-332: a voice note is stated, not guessed
 -- from its file name. The flag marks the one file attachment of a message as
 -- voice; a resend reads it to build the same wire. Rows written before it
 -- read 0: their names are sealed, so no SQL can classify them.

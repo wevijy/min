@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-333 (`plans/large-files.md` §3.3, §5): a referenced file is pulled
+//! TASK-333: a referenced file is pulled
 //! by its recipient, segment by segment, between two full `node_loop`s over
 //! loopback TCP.
 //!

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Taking a pair transfer at B (`plans/pq-pair-envelope.md` §3.2 steps 4–7,
-//! §3.3): check it, record it, and decide whether an ack goes back.
+//! Taking a pair transfer at B: check it, record it, and decide whether an ack goes back.
 //!
 //! The caller has opened the envelope with a live prekey slot, told the pair
 //! body from an ordinary one, and verified the LXMF signature of the message

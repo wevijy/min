@@ -91,7 +91,7 @@ pub fn build_with_attachments(
 }
 
 /// TASK-332: what a 1-1 message carries besides its text. One variant per
-/// receive path (`plans/large-files.md` §8), so a message that mixes them
+/// receive path, so a message that mixes them
 /// cannot be built: the receiver refuses such a mix.
 #[derive(Clone, Copy, Debug)]
 pub enum Attach<'a> {

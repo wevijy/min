@@ -39,7 +39,7 @@ import org.min.android.identity.AddressWidth
  * the person trusted consciously. The wording "the channel is not protected" must not be
  * used in the UI: it is false (§3.8.2 item 2).
  *
- * **A list of profiles (TASK-776, `plans/transport-candidates-2026-12.md` §7).** The
+ * **A list of profiles (TASK-776).** The
  * fields above are profile 0; profile `i` (1…[MAX_PROFILES]−1) is written with the
  * same keys and its number — `h1=&p1=&w1=&k1=&s1=&m1=`. Every road ends at profile 0's
  * node key and keeps its pin and SNI: the person approves profile 0 alone; an unwrapped

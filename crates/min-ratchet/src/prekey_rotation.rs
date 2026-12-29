@@ -275,7 +275,7 @@ pub struct OpenedOfflineEnvelope {
     /// envelope; `None` for an addressed one.
     pub delete_key: Option<[u8; min_crypto::propagation::MAILBOX_DELETE_KEY_LEN]>,
     /// Until when the opening slot accepts: a pair transferred under it
-    /// expires no later (`plans/pq-pair-envelope.md` §3.2 step 5). `0` for
+    /// expires no later. `0` for
     /// [`PREKEY_EPOCH_LEGACY`], which carries no pair.
     pub accept_until: u64,
     /// The X25519 public key that opened it: the slot's SPK, the one a
@@ -356,7 +356,7 @@ impl OfflinePrekeyStore {
     /// erase. Idempotent: a second call with the same `now` does not rotate again.
     ///
     /// The current slot issued more than [`PAIR_CLOCK_SKEW_SECS`] ahead of
-    /// `now` is due as well (`plans/pq-pair-envelope.md` §3.0, the owner's
+    /// `now` is due as well (the owner's
     /// clock went back): otherwise its `retire_at` would put the rotation off
     /// by the whole drift, and part B would keep carrying a slot from the
     /// future. The old slot opens until its own `accept_until`, so forward

@@ -205,7 +205,7 @@ improving on the analysis is:
   the owner accepts it: no chat in the list, no notification, no read mark
   (`MESSAGE-REQUESTS-FOR-STRANGERS`). This change has had no full review pass;
   it was compared point by point with the published protocol specifications
-  of Briar (`plans/unlinkable-addresses.md` §8).
+  of Briar.
 - **The holder of a public link sees whether you are online** and can write to
   you, until you revoke the link. A one-time link, the default, stops working
   once its first user takes it, or after 7 days.

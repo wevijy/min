@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-170 at B (`plans/pq-pair-envelope.md` §3.2 steps 4–7, §3.3): take the
+//! TASK-170 at B: take the
 //! pair an opened envelope carried, and send the ack back.
 
 use super::*;

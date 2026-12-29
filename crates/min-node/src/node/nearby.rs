@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! TASK-593: which direct neighbours are this node's contacts, learnt on
-//! one connection and told to nobody else (`plans/unlinkable-addresses.md`
-//! §3.4, variant (a)).
+//! one connection and told to nobody else.
 //!
 //! A node no longer announces its permanent address (TASK-592), so a contact
 //! next to it is not recognised by its card. Instead, the two ends of a

@@ -48,8 +48,7 @@ impl InterfaceKind {
 
     /// TASK-791: the depth of this kind's transmit queue, frames: how many
     /// packets the arm holds before it drops. A Resource window above it is
-    /// cut by the queue and waits for the part timer (`plans/transfer-speed-2026-12.md`
-    /// §4.8: the same code is 2.4–4× slower at a queue of 8 or 16 than at
+    /// cut by the queue and waits for the part timer (the same code is 2.4–4× slower at a queue of 8 or 16 than at
     /// 32 or 64), so the receiver's window stays at or under it.
     pub const fn tx_queue_depth(self) -> usize {
         match self {

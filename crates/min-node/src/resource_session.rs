@@ -1201,7 +1201,7 @@ impl ResourceLinkContext {
     }
 
     /// TASK-333: an untracked send with the compression bit clear — a file
-    /// segment, sealed bytes that do not compress (plan §3.3). The receiver
+    /// segment, sealed bytes that do not compress. The receiver
     /// asks for the next segment itself, so nothing waits for the proof.
     pub fn start_send_raw(
         &mut self,

@@ -11,7 +11,7 @@ import org.robolectric.annotation.Config
 
 /**
  * TASK-554 AC#4: an error says what the user can do next
- * (`ux-ui/references/copy.md`: what → why → what to do). These texts named
+ * (what → why → what to do). These texts named
  * only the failure ("Could not …"). Lexical: each must carry one of the
  * next-step verbs of its language.
  */

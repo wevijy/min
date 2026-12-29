@@ -239,7 +239,7 @@ pub(crate) fn decode_min_fields(cursor: &mut Cursor<&[u8]>, caps: GroupMetaCaps)
     out
 }
 
-/// TASK-332 (`plans/large-files.md` §8): one receive path per attachment
+/// TASK-332: one receive path per attachment
 /// form. A Min sender builds exactly one of inline, voice and reference
 /// (`crate::Attach`), so a mix is refused rather than read one way or the
 /// other, and the refusal is counted like any lost attachment.

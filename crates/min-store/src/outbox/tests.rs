@@ -2006,7 +2006,7 @@ fn awaiting_transport_status_roundtrips_through_text() {
     );
 }
 
-/// TASK-331 (plan `large-files.md` §8): an attachment over the cap at insert
+/// TASK-331: an attachment over the cap at insert
 /// is an error and no row appears; the send path turns it into a failed
 /// receipt. It used to drop the attachment silently and send the text alone.
 #[test]

@@ -8,7 +8,7 @@
 //!
 //! Without the secret the sender floods a `LinkRequest` to the target's
 //! permanent address and a relay drops the `LinkProof`, never having seen the
-//! key that signed it (plan §0.1 P6). With it the sender asks for a path to
+//! key that signed it. With it the sender asks for a path to
 //! the pair's address first; the answer carries the key of that address past
 //! the relays, and the Link goes up on it.
 
@@ -2969,7 +2969,7 @@ async fn rendezvous_periods_share_no_wire_field() {
     );
 }
 
-/// TASK-625 AC#2 (plan §0.1 П9): a relayed frame names no relay. A
+/// TASK-625 AC#2: a relayed frame names no relay. A
 /// relay wrote its identity hash into every frame it passed on (HEADER_2
 /// `transport_id`), one constant value per relaying phone that anyone in
 /// range could follow. Line of four, two relays, the text over them: no

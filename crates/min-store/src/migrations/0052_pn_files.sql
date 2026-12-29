@@ -1,4 +1,4 @@
--- TASK-336 (plan large-files.md §6.1, stage S7): a propagation node holds
+-- TASK-336: a propagation node holds
 -- sealed files for offline recipients, beside the mail queue and apart from
 -- this device's own `files` (it has no key to them and they name no
 -- message).

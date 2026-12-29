@@ -367,8 +367,7 @@ pub enum NodeCommand {
         /// Who asked.
         peer_hash: [u8; ADDRESS_LEN],
     },
-    /// TASK-598: the contact pair with `peer_hash` got its rendezvous secret
-    /// (`plans/unlinkable-addresses.md` §3.1). The node stores it and from
+    /// TASK-598: the contact pair with `peer_hash` got its rendezvous secret. The node stores it and from
     /// now on listens for that contact on the pair's addresses and looks for
     /// it there. Replaces a previous secret of the pair. Erased by
     /// `ForgetContact`.
@@ -387,8 +386,7 @@ pub enum NodeCommand {
         /// The secret the card carried.
         secret: SecretBytes,
     },
-    /// TASK-595: an own contact card carrying `secret` was handed out
-    /// (`plans/unlinkable-addresses.md` §3.6). The node stores the secret
+    /// TASK-595: an own contact card carrying `secret` was handed out. The node stores the secret
     /// and listens for the card's first holder on the addresses derived
     /// from it; the first contact proved there takes the secret as the
     /// pair's and the card is spent.
@@ -503,7 +501,7 @@ pub enum NodeCommand {
         /// MSGR-FILE: files `[(filename, bytes), …]`.
         files: Vec<(String, Vec<u8>)>,
     },
-    /// TASK-332 (`plans/large-files.md` §3.2): send a file this device
+    /// TASK-332: send a file this device
     /// imported (`files` row) by reference. The message carries `min:file`;
     /// the recipient pulls the sealed content. Routed like a 1-1 `SendLxmf`
     /// (secure, queued, fail-closed). Refused with `Failed` when the file

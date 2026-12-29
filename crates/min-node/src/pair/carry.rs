@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The direct leg of a carrying envelope (`plans/pq-pair-envelope.md` §3.1,
-//! §7.2; TASK-170 step 5): no Link to the peer is up, so a classic Link is
+//! The direct leg of a carrying envelope (TASK-170 step 5): no Link to the peer is up, so a classic Link is
 //! raised to carry it as a Resource. The envelope protects what it carries,
 //! so the Link is not upgraded. Envelopes to a peer whose Link is still
 //! being raised wait for the same Link, and a Link that proved carries the

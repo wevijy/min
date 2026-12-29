@@ -52,7 +52,7 @@ pub enum GattChar {
 }
 
 impl GattChar {
-    /// All six, in the order of the table in `plans/cli-ble-peer-linux.md` §1.2.
+    /// All six, in the order the Android app declares them.
     pub const ALL: [GattChar; 6] = [
         GattChar::Tx,
         GattChar::Rx,

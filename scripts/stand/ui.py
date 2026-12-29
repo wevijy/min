@@ -45,8 +45,7 @@ STAND_UI=app or STAND_UI=adb picks one; by default it is `app` when Min
 answers, else `adb`. On an emulator a system dialog over Min also goes to
 `adb`, as before.
 
-Coordinates come from the nodes' bounds (the screenshot is scaled,
-AGENTS.md §Gotchas).
+Coordinates come from the nodes' bounds (the screenshot is scaled).
 
 Personal phones (TASK-821 plan §1.1): before every dump the script checks that
 Min is the top resumed activity, and the phone hides the name of any other app

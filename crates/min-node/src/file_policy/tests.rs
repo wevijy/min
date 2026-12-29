@@ -211,7 +211,7 @@ fn download_table() {
     assert_eq!(table.len(), 14, "execution note: the table ran whole");
 }
 
-/// The path changes mid-download (plan §4): the rate drops after segment k
+/// The path changes mid-download: the rate drops after segment k
 /// and the next check asks; the user's "continue" holds through the rest.
 #[test]
 fn a_rate_that_drops_mid_download_asks_again() {

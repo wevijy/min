@@ -9,7 +9,7 @@ failed frame and when no check ran (PASS + FAIL = 0).
 
 An instrument that read nothing fails: an empty value or an empty journal is
 `FAIL` with the value `прибор пуст`, never a PASS of "the event did not happen"
-(plan §2.3).
+.
 
 usage:
   verdict.py row     <tsv> <item> <status> <value> <threshold> <source>

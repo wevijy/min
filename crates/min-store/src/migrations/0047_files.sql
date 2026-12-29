@@ -1,4 +1,4 @@
--- TASK-331 (plan large-files.md §6): large files live beside the database,
+-- TASK-331: large files live beside the database,
 -- sealed in MNF1 chunks; this table holds what opens them. The key, the name
 -- and the type are sealed under the DEK (cells files.*). Widths of file_id and
 -- content_hash are held by the Rust types ([u8; 32]), not by a CHECK here.

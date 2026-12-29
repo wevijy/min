@@ -16042,7 +16042,7 @@ mod received_at_event_tests {
     }
 }
 
-/// TASK-609 (plan §0.1 П10): an answer owed from our table goes to each
+/// TASK-609: an answer owed from our table goes to each
 /// neighbour that asked, by `send_to`, and to nobody else.
 mod owed_path_answer_tests {
     use super::delivery_tick_establish_tests::minimal_state;

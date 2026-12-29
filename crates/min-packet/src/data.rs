@@ -38,8 +38,7 @@ pub const CONTEXT_RATCHET: u8 = 0x10;
 pub const CONTEXT_PQ_BUNDLE_REQ: u8 = 0x11;
 /// TASK-170 (Min extension, not RNS): a Data packet with this context carries
 /// a pair ack (`min_crypto::pair_envelope::pair_ack`, [`mtu::PAIR_ACK_LEN`]),
-/// over a Link under `seal_link` or single and open — it holds no secret
-/// (`plans/pq-pair-envelope.md` §3.3). `0x12` is the propagation verdict,
+/// over a Link under `seal_link` or single and open — it holds no secret. `0x12` is the propagation verdict,
 /// `0x13` the Link PQ upgrade.
 pub const CONTEXT_PAIR_ACK: u8 = 0x14;
 /// TASK-593 (Min extension, not RNS): a single Data packet with this context

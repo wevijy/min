@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What went under a pair and waits for its proof (`plans/pq-pair-envelope.md`
-//! §7.3; TASK-170 step 5): B that lost the pair cannot name the sender of a
+//! What went under a pair and waits for its proof (TASK-170 step 5): B that lost the pair cannot name the sender of a
 //! one-packet envelope, so A has to learn it from a message left unproven.
 //! An entry is a message: the fragments of a cut are one entry, proved by
 //! `need` of its packets. Memory only.

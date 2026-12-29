@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! This node's pair registry and its sidecar (`plans/pq-pair-envelope.md` §6,
-//! TASK-170 step 5).
+//! This node's pair registry and its sidecar (TASK-170 step 5).
 //!
 //! A change marks the registry dirty; the sidecar is rewritten whole, at most
 //! once per [`PAIR_FLUSH_DEBOUNCE`]. A pair about to be acked is written at

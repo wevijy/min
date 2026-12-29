@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-338 (plan `large-files.md` §6.1, D10): the space files take, and
+//! TASK-338: the space files take, and
 //! freeing it.
 //!
 //! A file is **held** when its content sits on this device: sealed here, or

@@ -270,7 +270,7 @@ fun RecoveryGateScreen(
                 }
             },
         )
-        // The confirmation repeats the action and what it costs (`ux-ui` copy.md).
+        // The confirmation repeats the action and what it costs.
         ForgotStage.WIPE -> WipeAllDialog(
             onConfirm = { eraseDownloads ->
                 forgot = ForgotStage.NONE

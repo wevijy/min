@@ -1,4 +1,4 @@
--- TASK-170 stage 1 (plans/pq-pair-envelope.md §3.0): verified PQ bundles of
+-- TASK-170 stage 1: verified PQ bundles of
 -- other nodes, kept as the raw bytes that were verified, so this node can
 -- hand them on to a sender that cannot reach the owner. Public keys and
 -- signatures only; nothing here is secret.

@@ -30,8 +30,7 @@ import kotlin.math.abs
  * ([PULSE_MS], [RADAR_MS]) runs only where it carries state and stops when
  * the system removes animations (`ui/components/ReduceMotion.kt`).
  *
- * TASK-605 — which token for which case (rules: `mobile-ui`
- * `compose-correctness.md` §Motion checks):
+ * TASK-605 — which token for which case:
  * - a control changes state, a value moves, a block resizes → [state];
  * - something appears → [enter]; it leaves → [exit] (shorter, accelerating);
  * - one state's content replaces another (loading → content) → [contentSwap];

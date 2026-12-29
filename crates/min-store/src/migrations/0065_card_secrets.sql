@@ -1,5 +1,5 @@
 -- TASK-595: the secrets of this node's own contact cards that nobody has
--- used yet (`plans/unlinkable-addresses.md` §3.6).
+-- used yet.
 --
 -- A card carries a secret; its owner listens on the rendezvous addresses
 -- derived from it. The first verified contact that arrives there takes the

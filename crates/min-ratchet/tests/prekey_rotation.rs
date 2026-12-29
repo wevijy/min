@@ -385,7 +385,7 @@ fn rotation_period_and_grace_match_the_decision() {
     assert_eq!(PREKEY_OPK_COUNT, 0, "N must be 0 (decision 2)");
 }
 
-/// `plans/pq-pair-envelope.md` §3.0 "B's clock went backwards": a slot issued
+/// B's clock went backwards: a slot issued
 /// further than `PAIR_CLOCK_SKEW_SECS` ahead of the clock is re-issued at once, not
 /// after `T`. The previous slot opens until its `accept_until`: forward secrecy is
 /// deferred by the amount of the shift, and this is named.

@@ -53,7 +53,7 @@ pub const QR_SYMBOL_BYTES: u16 = 416;
 const QR_SYMBOL_ALIGNMENT: u8 = 8;
 
 /// TASK-637: the loop shows this many distinct frames per source symbol.
-/// The host model (`tasks/…/task-637`, AC#2) puts a loop of twice the
+/// The host model (TASK-637) puts a loop of twice the
 /// source frames within 0.3 s of an endless stream at a miss chance up to
 /// 0.5, at two thirds of the memory of three times.
 pub const QR_FOUNTAIN_LOOP_FACTOR: usize = 2;

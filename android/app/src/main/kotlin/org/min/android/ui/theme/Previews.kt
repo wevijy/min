@@ -28,8 +28,8 @@ fun MinPreviewSurface(content: @Composable () -> Unit) {
 }
 
 /**
- * TASK-560: one line of user text along the "break it" axes of
- * `ux-ui/references/states-and-feedback.md` — empty, one word, an unbroken
+ * TASK-560: one line of user text along the axes that break a
+ * layout — empty, one word, an unbroken
  * string, emoji with skin tones and a ZWJ family, RTL mixed with Latin, and
  * a long sentence. A preview taking it renders once per value.
  */

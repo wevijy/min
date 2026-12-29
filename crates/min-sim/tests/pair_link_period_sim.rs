@@ -2,7 +2,7 @@
 //! TASK-849: does a pair's Link, kept busy by a live chat, cross the end of
 //! the rendezvous period it was raised in? A `link_id` on the air in two
 //! periods would tie the pair's address of the old period to its traffic in
-//! the new one (`plans/unlinkable-addresses.md` §0.1 П8; the Link closes at
+//! the new one (the Link closes at
 //! its period's end once nothing is under way on it, TASK-600).
 //!
 //! Scene: A(0) and B(1), contacts through a card (each holds the pair's

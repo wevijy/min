@@ -651,7 +651,7 @@ const CACHED_LEN_A_LEN: usize = 2;
 pub const PQ_BUNDLE_CACHED_WIRE_LEN: usize =
     1 + CORE_PUBLIC_LEN + CACHED_LEN_A_LEN + PQ_BUNDLE_PART_A_WIRE_LEN + PQ_BUNDLE_PART_B_WIRE_LEN;
 
-/// A whole bundle as a cache hands it out (plan `pq-pair-envelope.md` §3.0):
+/// A whole bundle as a cache hands it out:
 ///
 /// ```text
 /// 0xC9 ‖ core_pub (64) ‖ len_a (2, BE) ‖ part_a ‖ part_b

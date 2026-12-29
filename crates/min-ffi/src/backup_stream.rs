@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-338 (plan `large-files.md` D9): a backup with the files, written and
+//! TASK-338: a backup with the files, written and
 //! read through a descriptor, so no file passes through memory whole.
 //!
 //! ```text

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-609 (plan §0.1 П10): the answer to a path request for a pair's
+//! TASK-609: the answer to a path request for a pair's
 //! rendezvous address goes to the neighbour that asked, and no other.
 //!
 //! Scene: `S — R — T`, the sender, a relay and the target, plus a bystander

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The lines `install.sh --machine` prints (plan §3). Pure: bytes in, checked
+//! The lines `install.sh --machine` prints. Pure: bytes in, checked
 //! values out. Everything here was written by a server that may be hostile.
 
 use crate::{ProvisionError, Role};

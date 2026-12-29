@@ -1147,7 +1147,7 @@ fn plain_reactions_and_image_type_under_a_dek_are_refused() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// TASK-331 (plan `large-files.md` §8): an attachment over the cap at insert
+/// TASK-331: an attachment over the cap at insert
 /// is an error and no row appears. It used to drop the attachment silently
 /// and keep the text, so the user saw a message whose file had vanished.
 #[test]

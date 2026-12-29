@@ -443,7 +443,7 @@ fn spawn(
                         if marker.starts_with(GROUP_MARKER_PREFIX) {
                             ledger_for_collector
                                 .lock()
-                                .expect("group ledger mutex")
+                                .expect("group_ledger mutex")
                                 .arrived(marker, id, net_for_stamp.now_ms());
                         }
                     }
@@ -938,7 +938,7 @@ fn known_peer_pairs(scenario: &Scenario, cards: &[NodeCard]) -> Vec<PairRegistry
 /// the harness substitutes the identifier at the moment of sending.
 type GroupIds = std::sync::Arc<std::sync::Mutex<HashMap<u32, Vec<u8>>>>;
 
-/// TASK-363: the group ledger, shared by the schedule executor (posts) and
+/// TASK-363: the group delivery count, shared by the schedule executor (posts) and
 /// the collectors (arrivals).
 type GroupLedgerHandle = std::sync::Arc<std::sync::Mutex<GroupLedger>>;
 
@@ -997,7 +997,7 @@ fn spawn_schedule_executor(
                 } => {
                     group_ledger
                         .lock()
-                        .expect("group ledger mutex")
+                        .expect("group_ledger mutex")
                         .created(owner, members);
                     let initial_members = members
                         .iter()
@@ -1012,13 +1012,13 @@ fn spawn_schedule_executor(
                 }
                 ScheduledAction::GroupSend { who, payload_bytes } => {
                     // The group may not exist yet: the invite has not converged by
-                    // this point. The post is skipped, and the ledger counts it as
+                    // this point. The post is skipped, and the report counts it as
                     // skipped (TASK-363): see the action's doc block.
                     let gid = groups.lock().expect("groups mutex").get(&who.0).cloned();
                     let send_id = gid
                         .as_ref()
                         .map(|_| format!("{GROUP_MARKER_PREFIX}{}-{}", who.0, ev.at_ms));
-                    group_ledger.lock().expect("group ledger mutex").posted(
+                    group_ledger.lock().expect("group_ledger mutex").posted(
                         who,
                         send_id.clone(),
                         net.now_ms(),
@@ -1677,7 +1677,7 @@ impl SimRun {
             group: self
                 .group_ledger
                 .lock()
-                .expect("group ledger mutex")
+                .expect("group_ledger mutex")
                 .report(),
         }
     }

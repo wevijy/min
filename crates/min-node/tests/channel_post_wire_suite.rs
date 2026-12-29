@@ -5,8 +5,7 @@
 //! the group MLS path (S1), and that downgrade/tamper is cut fail-closed.
 //!
 //! Since TASK-170 step 6d a channel post on the single-packet path goes
-//! only under a pair (`pair::send::seal_for_peer`, `plans/pq-pair-envelope.md`
-//! §8): the same `pair_envelope::seal` as a 1-1 letter, so the channel
+//! only under a pair (`pair::send::seal_for_peer`): the same `pair_envelope::seal` as a 1-1 letter, so the channel
 //! inherits the suite without a fork of its own. This test pins that on the
 //! wire.
 //!

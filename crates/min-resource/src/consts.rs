@@ -129,8 +129,7 @@ pub const WINDOW: usize = 4;
 pub const WINDOW_MIN: usize = 2;
 /// `WINDOW_MAX_SLOW` — the maximum for slow links. TASK-796: 20, not RNS's
 /// 10, so a clean round's doubling (TASK-793) goes past 10 below the fast
-/// rate: on the speed bench (`transfer_speed_sim`, plan
-/// `transfer-speed-2026-12.md` §1) mixed 8 MiB −4 %, Wi-Fi 8 MiB −1 %, no
+/// rate: on the speed bench (`transfer_speed_sim`) mixed 8 MiB −4 %, Wi-Fi 8 MiB −1 %, no
 /// cell slower.
 pub const WINDOW_MAX_SLOW: usize = 20;
 /// `WINDOW_MAX_VERY_SLOW` — the maximum for very slow links.
@@ -141,8 +140,7 @@ pub const WINDOW_MAX_FAST: usize = 75;
 pub const WINDOW_MAX: usize = WINDOW_MAX_FAST;
 /// `FAST_RATE_THRESHOLD` — fast rounds in a row before the fast tier. RNS
 /// derives it as `WINDOW_MAX_SLOW - WINDOW - 2` = `10-4-2 = 4`; TASK-796
-/// takes 2: on the speed bench (`transfer_speed_sim`, plan
-/// `transfer-speed-2026-12.md` §1) 1 MiB on a wire is ~9 % faster and no
+/// takes 2: on the speed bench (`transfer_speed_sim`) 1 MiB on a wire is ~9 % faster and no
 /// cell is slower.
 pub const FAST_RATE_THRESHOLD: usize = 2;
 /// `VERY_SLOW_RATE_THRESHOLD`.
@@ -308,7 +306,7 @@ pub const PROCESSING_GRACE: f64 = 1.0;
 /// deadline (`Resource.py:604`). TASK-794, a deviation from RNS's 0.25 s:
 /// a round whose tail is lost waits out the whole grace before the tail is
 /// asked again, and on BLE that wait was a third of a transfer
-/// (`plans/transfer-speed-2026-12.md` §3, §4.5: 0.1 s is 5–17 % faster on
+/// (0.1 s is 5–17 % faster on
 /// BLE and the mixed path, at about 10 % more retransmits).
 pub const RETRY_GRACE_TIME: f64 = 0.1;
 /// `PER_RETRY_DELAY`, s — the step of the linear back-off of the retry window

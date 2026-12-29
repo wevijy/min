@@ -11,7 +11,7 @@ use crate::own_addr::{OwnDests, OwnKind};
 /// receivers' spaces apart; `0x01` was the retired classic envelope's.
 pub(super) const NONCE_DOMAIN_PAIR: u8 = 0x02;
 
-/// TASK-695 (`plans/user-data-migration.md` §4.2 item 4): the contexts a
+/// TASK-695: the contexts a
 /// single packet to one of the node's addresses is read on here — the
 /// envelope under a pair (or to the propagation address) and the pair ack.
 /// `CONTEXT_NEARBY` is the third single-path context; the dispatcher in

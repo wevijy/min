@@ -92,7 +92,7 @@ pub(super) struct PathState {
 /// PKT-F15 / TASK-609: an answer we owe from our table — when it is due and
 /// the neighbours who asked. It goes to each of them (`send_to`), not to
 /// every neighbour: a bystander must not hear which addresses this node
-/// knows a path to, a rendezvous address above all (plan §0.1 П10).
+/// knows a path to, a rendezvous address above all.
 pub(super) struct OwedPathAnswer {
     pub(super) due: std::time::Instant,
     pub(super) askers: Vec<TransportAddr>,

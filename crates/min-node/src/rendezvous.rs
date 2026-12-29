@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-598: the rendezvous addresses of this node's contact pairs
-//! (`plans/unlinkable-addresses.md` §3.1, §0.1 P6, P7).
+//! TASK-598: the rendezvous addresses of this node's contact pairs.
 //!
 //! A pair of contacts shares a secret (`min_store::rendezvous`). From it the
 //! node derives, per period, the address it **listens** on for that contact
@@ -91,7 +90,7 @@ const FORMER_CLOCKS_KEPT: usize = 4;
 pub const RENDEZVOUS_KEY_LEN: usize = 64;
 
 /// TASK-600: how long a path to a rendezvous address is kept: one period,
-/// the life of the address (`plans/unlinkable-addresses.md` §3.3). A relay
+/// the life of the address. A relay
 /// answers a foreign path request from its table no longer than that.
 pub const RENDEZVOUS_PATH_TTL: Duration =
     Duration::from_secs(min_crypto::rendezvous::RENDEZVOUS_PERIOD_SECS);

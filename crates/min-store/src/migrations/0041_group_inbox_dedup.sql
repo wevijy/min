@@ -1,4 +1,4 @@
--- TASK-170 stage 1 (plans/pq-pair-envelope.md §5, step 5): one row per group
+-- TASK-170 stage 1: one row per group
 -- message. A message may arrive more than once — live and as a catch-up, or
 -- again after a restart — and a repeat must not add a row.
 --

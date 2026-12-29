@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-683 (plan `user-data-migration.md` §5 M1): every place where this
+//! TASK-683: every place where this
 //! build meets data a newer Min wrote refuses it with one error kind,
 //! [`FfiError::NeedsNewerApp`], so the UI can say "update Min" instead of
 //! "the file is broken". The controls keep an older or broken format apart.

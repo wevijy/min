@@ -493,8 +493,7 @@ impl ResourceReceiver {
 
     /// TASK-791: the narrowest transmit queue of the path the parts come
     /// by, frames. A window above it is cut by the queue: the parts past it
-    /// are dropped before the air and the round waits for the part timer
-    /// (`plans/transfer-speed-2026-12.md` §4.8). The window, its ceiling and
+    /// are dropped before the air and the round waits for the part timer. The window, its ceiling and
     /// every tier's ceiling stay at or under `cap` from here on; a cap under
     /// [`WINDOW_MIN`] lowers the floor with it, and `0` counts as `1`.
     pub fn set_window_cap(&mut self, cap: usize) {
@@ -519,8 +518,7 @@ impl ResourceReceiver {
     /// ([`Self::set_window_cap`]), and the starting ceiling rises to the
     /// carried window. Until then it was clamped to the starting ceiling
     /// [`WINDOW_MAX_SLOW`], so every segment of a file began again at 10 and
-    /// a wire spent 17–19 rounds a segment climbing (`plans/transfer-speed-2026-12.md`
-    /// §3); python-rns carries it unclamped. The very slow tier still lowers
+    /// a wire spent 17–19 rounds a segment climbing; python-rns carries it unclamped. The very slow tier still lowers
     /// the ceiling: a fresh receiver has priced no fast round.
     pub fn set_start_window(&mut self, window: usize) {
         self.window = window.clamp(self.window_min, self.window_cap);
@@ -705,7 +703,7 @@ impl ResourceReceiver {
             // until the first loss a whole round doubles the window, up to
             // the ceiling and so the path's queue, as a TCP slow start
             // does; from it on, +1 a round as in RNS. Without it a wire
-            // spent most of a segment climbing (`plans/transfer-speed-2026-12.md` §3).
+            // spent most of a segment climbing.
             if self.window < self.window_max {
                 self.window = if self.doubling {
                     (self.window * 2).min(self.window_max)

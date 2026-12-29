@@ -89,7 +89,7 @@ pub struct PacketFlags {
 
 /// Choose `header_type`/`transport_type` by whether the packet is relayed.
 ///
-/// TASK-625 (plan §0.1 П9): a relayed frame says only that it was relayed —
+/// TASK-625: a relayed frame says only that it was relayed —
 /// the HEADER_2 bit. The relay's `transport_id` that used to follow `hops`
 /// is gone from the wire: our routing is flooding with dedup and never read
 /// its value, while it named the relaying node in every frame it passed on.

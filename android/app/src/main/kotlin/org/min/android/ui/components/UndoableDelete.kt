@@ -16,8 +16,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 /**
- * TASK-564: a delete with Undo instead of a confirmation (`ux-ui` copy.md:
- * undo beats asking). The item is hidden at once and deleted for real only
+ * TASK-564: a delete with Undo instead of a confirmation (undo
+ * beats asking). The item is hidden at once and deleted for real only
  * when the snackbar goes without Undo — timed out, swiped away, replaced by
  * the next delete, or the screen left (its scope cancelled).
  */

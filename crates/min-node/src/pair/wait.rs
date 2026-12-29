@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Where a send waits for its peer's bundle (`plans/pq-pair-envelope.md`
-//! §7.1; TASK-170 step 5): the funnel found no prekey fit to carry a pair and
+//! Where a send waits for its peer's bundle (TASK-170 step 5): the funnel found no prekey fit to carry a pair and
 //! no confirmed pair, so the message waits per peer while part B is pulled.
 //! Memory only: this traffic did not survive a restart before either.
 //!

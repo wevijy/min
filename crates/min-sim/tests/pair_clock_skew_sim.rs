@@ -316,7 +316,7 @@ async fn a_link_works_whatever_the_clocks_say() {
     assert!(lost.is_empty(), "(public, skew min, texts): {lost:?}");
 }
 
-/// The table for `plans/unlinkable-addresses.md` §8.
+/// The table of delays by clock skew.
 #[tokio::test(start_paused = true)]
 #[ignore = "measurement"]
 async fn measure_the_clock_skew_a_pair_survives() {

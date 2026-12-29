@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! TASK-854: a contact made while the two phones were already connected is
 //! marked "nearby" on that connection, without a reconnect; and a delete or
-//! block on either side takes the mark off the other side's connection too
-//! (`plans/unlinkable-addresses.md` P3).
+//! block on either side takes the mark off the other side's connection too.
 //!
 //! The field case of 2026-12-20: Pixel and Redmi were joined over Bluetooth
 //! before they swapped cards over NFC; the pair moved from the card's secret

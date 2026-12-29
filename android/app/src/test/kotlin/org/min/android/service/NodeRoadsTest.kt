@@ -8,7 +8,7 @@ import org.min.android.uri.NodeUri
 
 /**
  * TASK-776: the order a node's roads are tried in, and the memory of the one that
- * worked on each network (`plans/transport-candidates-2026-12.md` §7.3). Pure logic.
+ * worked on each network. Pure logic.
  */
 class NodeRoadsTest {
 

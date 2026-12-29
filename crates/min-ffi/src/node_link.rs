@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-776: a node link's roads, read by the same rules as `NodeUri.kt`
-//! (`plans/net-rendezvous.md` §3.8.4, `plans/transport-candidates-2026-12.md`
-//! §7.1), so the two parsers never read one link two ways. The corpus
+//! TASK-776: a node link's roads, read by the same rules as `NodeUri.kt`, so the two parsers never read one link two ways. The corpus
 //! `tests/node_links_corpus.txt` is checked by both.
 //!
 //! [`road_agrees`] is the rule that keeps every road on the node the person

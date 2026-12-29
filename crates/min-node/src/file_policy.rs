@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-332 (`plans/large-files.md` §4, §8): the two decisions about an
+//! TASK-332: the two decisions about an
 //! attachment, each in one place.
 //!
 //! - [`transport_for`] — whether an attachment rides inside the message or
@@ -47,7 +47,7 @@ pub fn transport_for(kind: AttachKind, size: u64) -> Transport {
     }
 }
 
-/// Default for the largest file sent and downloaded: 1 GiB (plan D1).
+/// Default for the largest file sent and downloaded: 1 GiB.
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 1 << 30;
 
 /// Default auto-download threshold: 16 MiB.
@@ -56,8 +56,7 @@ pub const DEFAULT_AUTO_DOWNLOAD_BYTES: u64 = 16 << 20;
 /// Default ETA above which a download asks to continue: 30 minutes.
 pub const DEFAULT_SLOW_ETA_SECS: u64 = 30 * 60;
 
-/// Default hold of a sent file a recipient has not downloaded: 30 days
-/// (plan §6.1).
+/// Default hold of a sent file a recipient has not downloaded: 30 days.
 pub const DEFAULT_SENDER_HOLD_SECS: u64 = 30 * 24 * 60 * 60;
 
 /// Default "Keep files": 0, files are kept until the user frees them.

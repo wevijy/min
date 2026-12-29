@@ -14,7 +14,7 @@
 # A downloaded build runs only after its checksum is found in SHA256SUMS and
 # that file carries a signature of the release key below. The words go to
 # stderr; stdout carries the node's link and nothing else. With --machine it
-# carries lines for a program instead (plans/node-install-from-app.md §3).
+# carries lines for a program instead.
 # pipefail: hence `grep > /dev/null` below and no `grep -q` after a pipe — it
 # leaves early, and the writer dies of SIGPIPE.
 set -euo pipefail

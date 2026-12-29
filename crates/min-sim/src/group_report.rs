@@ -3,7 +3,7 @@
 //! `group_send` against the members' `GroupMessageReceived`.
 //!
 //! Until now a group scene told only what the group cost on the air: the
-//! harness issued the posts and nobody counted who got them. The ledger
+//! harness issued the posts and nobody counted who got them. The report
 //! counts each (post, member) pair once: a post to seven members is seven
 //! expected deliveries, and its latency is taken at each member's first copy.
 //!

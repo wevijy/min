@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-333 (`plans/large-files.md` §3.3, §5): the receiver pulls a file's
+//! TASK-333: the receiver pulls a file's
 //! sealed content from its sender, segment by segment, over a Link it
 //! raised itself, and resumes where it stopped.
 //!
@@ -801,7 +801,7 @@ impl FilePulls {
     /// TASK-795: the first failure in a row resumes at once, as a stale end
     /// does ([`STALE_RESTARTS_AT_ONCE`]): a lost `LinkProof` cost the pull
     /// [`PULL_RETRY`] on top of the proof's wait
-    /// (`plans/transfer-speed-2026-12.md` §3: 30 s of the 43.7 s BLE seed 1
+    /// (30 s of the 43.7 s BLE seed 1
     /// spent getting ready). It still turns to the other source, as every
     /// failure does: on the `mixed_holder` row (sender gone) staying on the
     /// sender cost a second failed Link, 23 s of setup against 12 s (§5). A

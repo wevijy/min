@@ -334,7 +334,7 @@ android_gate() {
 
 # The working tree as `git add -A` would commit it: tracked edits plus
 # untracked, not ignored files. Built in a throwaway copy of the index, because
-# the real one is shared with parallel sessions (AGENTS.md §Gotchas). The
+# the real one is shared with parallel sessions. The
 # throwaway index is read from HEAD, not copied: a copy carries stat data, and
 # an edit of the same size within the timestamp granularity then reads as
 # unchanged. `read-tree` leaves the stat data empty, so every file is hashed.

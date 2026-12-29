@@ -53,9 +53,8 @@ the discriminator and padding alone would never have closed it.
 
 **Unlinkable addresses — built for one-to-one conversations.** A sensor in
 radio range could recognise a person by the permanent address and name a node
-announced, and a former contact could do the same. The design that removes this
-is `plans/unlinkable-addresses.md`: contacts made through a
-card look for each other on per-pair addresses that change hourly; the Links
+announced, and a former contact could do the same. The design that removes this:
+contacts made through a card look for each other on per-pair addresses that change hourly; the Links
 and the single packets between them name those addresses and are proved with
 keys derived from the pair's secret; the secret is erased with the contact.
 The app and the command-line client no longer announce their name and

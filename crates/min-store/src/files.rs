@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-331 (plan `large-files.md` §6): large files beside the database.
+//! TASK-331: large files beside the database.
 //!
 //! A file is sealed once, in `MNF1` chunks (`min_crypto::file_seal`), into
 //! `<db>-files/<file_id hex>.mnf`; the same bytes go on the wire. The `files`

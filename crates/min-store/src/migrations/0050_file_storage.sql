@@ -1,4 +1,4 @@
--- TASK-338 (plan large-files.md §6.1): storage management.
+-- TASK-338: storage management.
 --
 -- files.dropped_at_ms: the content was removed to free space (clear cache,
 -- the keep-files period, "free anyway"), the row and its key kept. A file a

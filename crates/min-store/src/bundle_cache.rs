@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Verified PQ bundles of other nodes (`plans/pq-pair-envelope.md` §3.0,
-//! TASK-170 stage 1).
+//! Verified PQ bundles of other nodes (TASK-170 stage 1).
 //!
 //! The store keeps the raw bytes the caller verified and hands them back;
 //! it checks nothing about them. What it enforces is the order of arrival:

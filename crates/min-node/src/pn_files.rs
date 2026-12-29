@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-336 (`plans/large-files.md` §6.1, stage S7): the rules a
+//! TASK-336: the rules a
 //! propagation node holds files by, without the store or the disk.
 //!
 //! - **Off, too big, full.** A node that holds no files, a file over the

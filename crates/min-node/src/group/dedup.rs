@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! First layer of group message dedup (`plans/pq-pair-envelope.md` §5,
-//! step 5): the messages this process has delivered, checked before the
+//! First layer of group message dedup: the messages this process has delivered, checked before the
 //! store's UNIQUE on every path that emits `GroupMessageReceived`.
 //!
 //! It holds in both store states. A locked store refuses the insert, so the

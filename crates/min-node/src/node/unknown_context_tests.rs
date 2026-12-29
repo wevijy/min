@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-695 (`plans/user-data-migration.md` §4.2 item 4): an old node and a
+//! TASK-695: an old node and a
 //! packet of a newer build. What this build does not know is refused, quietly
 //! for the network, and counted.
 

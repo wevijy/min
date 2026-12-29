@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-170 step 4g (`plans/pq-pair-envelope.md` §7.3, "a fresh epoch goes to
+//! TASK-170 step 4g ("a fresh epoch goes to
 //! disk on unlock"): a node booted on a locked store cannot read its prekey
 //! sidecar, so it issues a fresh epoch in memory and serves part B from it.
 //! The unlock owes that epoch to the sidecar — laid over the slots already

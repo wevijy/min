@@ -1,5 +1,4 @@
--- TASK-590: the rendezvous secret of a contact pair
--- (`plans/unlinkable-addresses.md` §3.1, §0.1 P2).
+-- TASK-590: the rendezvous secret of a contact pair.
 --
 -- The secret belongs to the contact relationship, not to a session: it is
 -- born with the exchange of cards and outlives every MLS session of the

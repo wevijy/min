@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Pair secrets held by this node, both directions
-//! (`plans/pq-pair-envelope.md` §6, TASK-170 stage 1).
+//! (TASK-170 stage 1).
 //!
 //! Inbound pairs are the seeds peers transferred to us; outbound pairs are
 //! the seeds we transferred to peers. The registry lives in memory and is

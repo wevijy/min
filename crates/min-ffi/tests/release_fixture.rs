@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-688 RELEASE-FIXTURE (plan `user-data-migration.md` M6): the data a
+//! TASK-688 RELEASE-FIXTURE: the data a
 //! released build left on disk, which every later build must open, migrate
 //! and read back unchanged.
 //!
@@ -36,7 +36,7 @@
 //! ```
 //!
 //! What a snapshot cannot hold, because it lives in Android prefs and the
-//! Keystore (plan §3.3), is checked on an emulator, in this order: install
+//! Keystore, is checked on an emulator, in this order: install
 //! the release APK; create an identity, a PIN and a backup password; run the
 //! same scenario (chat with an edit, a delete and a reaction, a group, a
 //! file, a channel, a draft, contacts); install the current APK over it

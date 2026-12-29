@@ -18,8 +18,7 @@
 //! | [`CentralHandshake::on_response`] → WRITE 128 B → AUTH_PEER_RESPONSE | [`PeripheralHandshake::on_peer_proof`] → `Authed` |
 //! | WRITE own label → RX (the first 24-byte write) | [`PeripheralHandshake::on_rx_write`] → [`RxWrite::Label`] |
 //!
-//! **The order of the RX label is not fixed** (`plans/cli-ble-peer-linux.md`
-//! §1.6 (1), TASK-461). The Android central writes it after the proof; the
+//! **The order of the RX label is not fixed** (TASK-461). The Android central writes it after the proof; the
 //! Android peripheral, read in code, wants it before the challenge. The
 //! peripheral here takes the challenge in either case — the label's content
 //! is never read (`BLE-IDENTITY-CHAR-WORLD-READABLE`), so its order guards
