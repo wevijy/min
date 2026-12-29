@@ -6,8 +6,7 @@ package org.min.android.store
  * (`NodeEvent.PropagationNodeAnnounced`). Same csv-index primitive as
  * [GroupStore] (`pn.index` + add-to-index) — NOT [ContactStore]: a
  * propagation node is not a chat contact (different entity, different
- * lifecycle; no `forget()` here — TTL/eviction is explicitly out of MVP
- * scope of `PROP-ACK-MVP`). Reuses the [ContactPrefs] interface
+ * lifecycle: a node leaves only by [forget], there is no TTL). Reuses the [ContactPrefs] interface
  * (the same sealing seam via `SealingContactPrefs`), backed by a separate
  * instance from [ContactStore].
  *
@@ -36,6 +35,13 @@ class PropagationNodeStore(private val prefs: ContactPrefs) {
         prefs.putString(enabledKey(h), if (enabled) "1" else "0")
         prefs.putString(seenAtKey(h), nowMs.toString())
         addToIndex(h)
+    }
+
+    /** TASK-930: drops one node's card; its next announce records it anew. */
+    fun forget(hash: String) {
+        val h = norm(hash)
+        prefs.putString(indexKey, (allHashes() - h).joinToString(","))
+        listOf(nameKey(h), costKey(h), enabledKey(h), seenAtKey(h)).forEach(prefs::remove)
     }
 
     private fun entryFor(hash: String): PropagationNodeInfo? {

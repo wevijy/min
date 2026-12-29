@@ -1552,6 +1552,10 @@
     <string name="nodes_mail_here">Хранить мои сообщения здесь</string>
     <string name="nodes_heard">Найден в сети</string>
     <string name="nodes_not_heard">Не виден в сети</string>
+    <string name="nodes_heard_remove_title">Убрать узел из списка?</string>
+    <string name="nodes_heard_remove_body">Если Min снова найдёт его в сети, он вернётся.</string>
+    <string name="nodes_heard_remove_body_mail">Он больше не будет хранить ваши сообщения. Если Min снова найдёт его в сети, он вернётся в список.</string>
+    <string name="nodes_heard_remove_confirm">Убрать</string>
     <!-- TASK-657: «Быть видимым» на экране «Рядом». -->
     <string name="visible_title">Быть видимым</string>
     <string name="visible_hint">На 10 минут люди рядом по Bluetooth и Wi-Fi увидят код. Имени не будет.</string>

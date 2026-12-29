@@ -35,6 +35,7 @@ a user or a packager would care about.
 
 ### Fixed
 
+- A removed node is gone from Settings → Network for good and no longer keeps your messages. It used to stay as "Found on the network", and nothing could remove it. Any node found on the network can now be taken off the list with a tap.
 - "Keep my mail here" on a node works at once. It used to be saved but had no effect until Min was restarted: messages for someone offline were not left on the node, and waiting ones were not collected.
 - The recovery phrase screen says what a new phone needs: the phrase, the password and the backup file. It used to promise that the phrase was enough.
 - An empty chat with someone far away says that a common node is needed, instead of promising that the message leaves when they come online.

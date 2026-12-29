@@ -2,6 +2,7 @@
 package org.min.android.ui.settings
 
 import android.content.res.Configuration
+import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.MinTextField
 
 import org.min.android.ui.theme.MinSpacing
@@ -249,6 +250,10 @@ internal fun NodesGroup(
                 mailHere = mail.isChosen(node.idHex),
                 seen = node.lastSeenMs?.let { ageOf(now - it) },
                 onMailHere = { on -> mail.keepOn(if (on) node.idHex else null) },
+                onRemove = {
+                    nodeVm.forgetMailNode(node.idHex)
+                    scope.launch { mail.load() }
+                },
             )
         }
         NodeSetupRow(setup, onOwnServer)
@@ -415,9 +420,17 @@ internal fun mailOnlyNodes(nodes: List<String>, heard: List<PropagationNodeInfo>
  * One mail node that is not saved: its name, whether it was heard and when,
  * and the switch that keeps my mail on it. The badge for `enabled=false` is
  * informational only — the node-side gate already fails closed on its own.
+ * TASK-930: it has no page, so a tap offers the one thing to do with it.
  */
 @Composable
-internal fun MailNodeRow(node: MailOnlyNode, mailHere: Boolean, seen: Age?, onMailHere: (Boolean) -> Unit) {
+internal fun MailNodeRow(
+    node: MailOnlyNode,
+    mailHere: Boolean,
+    seen: Age?,
+    onMailHere: (Boolean) -> Unit,
+    onRemove: () -> Unit,
+) {
+    var removing by remember { mutableStateOf(false) }
     val parts = buildList {
         add(stringResource(if (node.lastSeenMs != null) R.string.nodes_heard else R.string.nodes_not_heard))
         if (seen != null) add(stringResource(R.string.net_node_seen, ageText(seen)))
@@ -428,8 +441,21 @@ internal fun MailNodeRow(node: MailOnlyNode, mailHere: Boolean, seen: Age?, onMa
             title = node.name ?: node.idHex.take(8),
             subtitle = parts.joinToString(" · "),
             icon = MinIcons.Mail,
+            onClick = { removing = true },
         )
         MailHereSwitch(mailHere, onMailHere)
+    }
+    if (removing) {
+        ConfirmStopDialog(
+            title = stringResource(R.string.nodes_heard_remove_title),
+            body = stringResource(if (mailHere) R.string.nodes_heard_remove_body_mail else R.string.nodes_heard_remove_body),
+            confirmLabel = stringResource(R.string.nodes_heard_remove_confirm),
+            onConfirm = {
+                removing = false
+                onRemove()
+            },
+            onDismiss = { removing = false },
+        )
     }
 }
 
@@ -591,6 +617,7 @@ private fun ServerRowsPreview() {
                 mailHere = false,
                 seen = Age(12, org.min.android.ui.chat.AgeUnit.MIN),
                 onMailHere = {},
+                onRemove = {},
             )
             // TASK-813: the mail node's row, moved from "Data and storage → More".
             UploadModeRow(FileUploadMode.NOT_OVER_BLE) {}

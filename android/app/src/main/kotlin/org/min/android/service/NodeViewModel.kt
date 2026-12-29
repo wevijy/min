@@ -56,6 +56,7 @@ import org.min.android.ui.chats.lastOwnDelivery
 import org.min.android.ui.draft.DirectDrafts
 import org.min.android.ui.chats.orderedForFeed
 import org.min.android.ui.components.MinNotices
+import org.min.android.uri.nodeExpectIdOf
 import timber.log.Timber
 import uniffi.min_ffi.Attachment
 import uniffi.min_ffi.FfiException
@@ -623,6 +624,26 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             }
             _state.update { it.copy(configFallback = fallback) }
         }
+    }
+
+    /** TASK-930: the saved [node] is removed whole: its link, the mail kept on it, its heard card. */
+    fun deleteNode(node: String) {
+        val app = getApplication<MinApp>()
+        if (node in _state.value.activeNodes) transport.disconnect(node)
+        app.nodeAddresses = app.nodeAddresses - node
+        nodeExpectIdOf(node)?.let(::forgetMailNode)
+    }
+
+    /**
+     * TASK-930: the node [idHex] keeps my mail no more and leaves the heard
+     * ones. One that is still there comes back with its next announce.
+     */
+    fun forgetMailNode(idHex: String) {
+        val app = getApplication<MinApp>()
+        if (idHex.equals(app.propagationNodeHex, ignoreCase = true)) app.propagationNodeHex = null
+        propagationNodeStore.forget(idHex)
+        propagationNodes.keys.removeAll { it.equals(idHex, ignoreCase = true) }
+        _state.update { it.copy(propagationNodes = propagationNodes.values.toList()) }
     }
 
     /**

@@ -1539,6 +1539,10 @@
     <string name="nodes_mail_here">Keep my messages here</string>
     <string name="nodes_heard">Found on the network</string>
     <string name="nodes_not_heard">Not seen on the network</string>
+    <string name="nodes_heard_remove_title">Take this node off the list?</string>
+    <string name="nodes_heard_remove_body">If Min finds it on the network again, it comes back.</string>
+    <string name="nodes_heard_remove_body_mail">It will no longer keep your messages. If Min finds it on the network again, it comes back to the list.</string>
+    <string name="nodes_heard_remove_confirm">Take off</string>
     <!-- TASK-657: «Быть видимым» on Nearby. -->
     <string name="visible_title">Be visible</string>
     <string name="visible_hint">For 10 minutes, people nearby on Bluetooth and Wi-Fi see a code, not your name.</string>

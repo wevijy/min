@@ -122,8 +122,8 @@ class A11yStateTest {
         val node = MailOnlyNode("ab".repeat(16), "Library node", takesMail = true, lastSeenMs = 0L)
         show {
             Column {
-                MailNodeRow(node = node, mailHere = true, seen = null, onMailHere = {})
-                MailNodeRow(node = node.copy(name = "Other node"), mailHere = false, seen = null, onMailHere = {})
+                MailNodeRow(node = node, mailHere = true, seen = null, onMailHere = {}, onRemove = {})
+                MailNodeRow(node = node.copy(name = "Other node"), mailHere = false, seen = null, onMailHere = {}, onRemove = {})
             }
         }
         val switches = compose.onAllNodesWithText(s(R.string.nodes_mail_here))

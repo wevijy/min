@@ -117,8 +117,7 @@ fun NodeScreen(node: String?, nodeVm: NodeViewModel, onBack: () -> Unit, onMoved
             }
         },
         onDelete = {
-            if (active) nodeVm.transport.disconnect(node)
-            app.nodeAddresses = app.nodeAddresses - node
+            nodeVm.deleteNode(node)
             onBack()
         },
     )

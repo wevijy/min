@@ -95,4 +95,18 @@ class PropagationNodeStoreTest {
         s.record("   ", "x", 1, true, 1L)
         assertTrue(s.known().isEmpty())
     }
+
+    @Test
+    fun a_forgotten_node_comes_back_with_its_next_announce() {
+        val prefs = FakePropagationNodePrefs()
+        val s = PropagationNodeStore(prefs)
+        s.record(N1, "gone", 0, true, 1_000L)
+        s.record(N2, "stays", 0, true, 1_000L)
+        s.forget(N1.uppercase())
+        assertEquals(listOf(N2), s.known().map { it.destinationHashHex })
+        assertTrue("nothing of it is left", prefs.map.keys.none { N1 in it })
+
+        s.record(N1, "back", 0, true, 2_000L)
+        assertEquals(listOf("stays", "back"), s.known().map { it.name })
+    }
 }
