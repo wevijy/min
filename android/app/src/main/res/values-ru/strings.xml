@@ -17,6 +17,7 @@
     <string name="onb_backup_saved">Фраза записана</string>
     <string name="onb_connect_title">Min связывает телефоны напрямую</string>
     <string name="onb_connect_body">Сообщения идут от телефона к телефону по Bluetooth и Wi-Fi. Ваш передаёт и чужие — не читая их.</string>
+    <string name="onb_connect_internet">Чтобы писать и через интернет, позже добавьте узел: Настройки → Сеть.</string>
     <string name="onb_connect_ask">Сейчас телефон попросит:</string>
     <string name="onb_connect_notif">уведомления</string>
     <string name="onb_connect_notif_why">чтобы сообщения приходили, когда Min закрыт</string>
@@ -1556,7 +1557,7 @@
     <string name="sec_unverified_banner_close">Скрыть напоминание</string>
     <!-- TASK-720: Nodes, one list -->
     <string name="nodes_title">Узлы</string>
-    <string name="nodes_footer">Через узлы Min достаёт собеседников через интернет. Почту, пока вы не в сети, хранит один узел: включите на другом — почта переедет туда.</string>
+    <string name="nodes_footer">Через узел Min достаёт собеседников через интернет. Вам и собеседнику нужен один и тот же узел: ссылку или QR-код даёт тот, у кого он уже есть. Почту, пока вы не в сети, хранит один узел: включите на другом — почта переедет туда.</string>
     <string name="nodes_mail_here">Хранить мою почту здесь</string>
     <string name="nodes_heard">Найден в сети</string>
     <string name="nodes_not_heard">Не слышен</string>

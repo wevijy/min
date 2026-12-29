@@ -162,6 +162,15 @@ internal fun OnboardingConnectStep(asks: List<ConnectAsk>, extra: @Composable ()
             textAlign = TextAlign.Center,
             modifier = Modifier.onboardingTag(OnboardingElement.CONNECT_BODY),
         )
+        // TASK-659 (decided 2026-12-29): no node is built in, so a newcomer is
+        // told where the internet comes from.
+        Spacer(Modifier.height(MinSpacing.s8))
+        Text(
+            text = stringResource(R.string.onb_connect_internet),
+            color = MaterialTheme.minColors.text2,
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+        )
         if (asks.isNotEmpty()) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(top = MinSpacing.s20).onboardingTag(OnboardingElement.CONNECT_PERMISSIONS),

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.onboarding
 
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -70,7 +71,9 @@ class OnboardingRestoreEntryTest {
         // Control: the probe reads screen 2 — its title is found.
         assertEquals(1, count(app.getString(R.string.onb_connect_title)))
         assertEquals("no «Nearby only»", 0, count("Nearby only"))
-        assertEquals("no «over the internet»", 0, count("over the internet"))
+        // TASK-659: the screen tells of the internet, it does not ask about it.
+        compose.onAllNodes(hasText("internet", substring = true) and hasClickAction()).assertCountEquals(0)
+        compose.onAllNodes(hasText("internet", substring = true)).assertCountEquals(1)
         compose.onNode(hasText(app.getString(R.string.onb_connect_next)) and hasClickAction()).performClick()
         compose.waitForIdle()
         assertEquals("it goes on without an internet answer", 1, connects)

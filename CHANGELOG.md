@@ -24,6 +24,7 @@ a user or a packager would care about.
 - Settings → Network → Add node can put a node on your own server: enter its address and a password or a key, and Min installs the node, adds it to the list and advises how to protect the server. The login, password and key are not kept. It starts working with the first published build of the node; until then the screen says so.
 - A tap on a node in Settings → Network opens its page: change the server and port, share the node as a QR code or a link, keep mail on it, remove it. The list shows how fast a connected node answers and has a switch to connect each one.
 - `deploy/release.sh` builds the node for x86_64 and ARM from one commit in one run and signs both together.
+- The first launch and Settings → Network say how to write over the internet: no node is built in, and both people need the same one.
 
 ### Fixed
 

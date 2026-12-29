@@ -32,6 +32,28 @@ app says so at first launch, and there is no full off: in Settings → Network
 you limit it by battery charge and by megabytes a day over mobile data. A node
 run from the command line does not relay until its config says so.
 
+## Writing over the internet: nodes
+
+Nearby, Min needs nothing but Bluetooth or a shared Wi-Fi. To write to someone
+far away, both of you need a **node**: a small program on a server that passes
+sealed messages on and can keep them while you are offline.
+
+**No node is built into Min.** A list shipped with the app would be public, and
+blocking it would cut everyone off at once. So nodes are added by people:
+
+1. **Someone you know has a node.** Ask for its link or QR code. In Min:
+   Settings → Network → Add node, then paste the link or scan the code.
+2. **You have a server.** Settings → Network → Put on my own server: Min logs in
+   over SSH and installs the node. By hand — `deploy/README.md`.
+3. **Share it.** Open the node's page in Min and send its link to the people you
+   write to.
+
+**You and the other person need the same node.** Nodes do not connect to each
+other, so two people on different nodes do not meet.
+
+A node cannot read messages. It does see the IP address and the time of every
+phone that connects to it, so take nodes from people you trust.
+
 ## How it is built
 
 ```

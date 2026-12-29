@@ -17,6 +17,7 @@
     <string name="onb_backup_saved">Phrase written down</string>
     <string name="onb_connect_title">Min links phones directly</string>
     <string name="onb_connect_body">Messages go from phone to phone over Bluetooth and Wi-Fi. Yours passes others\' messages on without reading them.</string>
+    <string name="onb_connect_internet">To write over the internet too, add a node later: Settings → Network.</string>
     <string name="onb_connect_ask">The phone will now ask for:</string>
     <string name="onb_connect_notif">notifications</string>
     <string name="onb_connect_notif_why">so messages arrive while Min is closed</string>
@@ -1544,7 +1545,7 @@
     <string name="sec_unverified_banner_close">Hide this note</string>
     <!-- TASK-720: Nodes, one list -->
     <string name="nodes_title">Nodes</string>
-    <string name="nodes_footer">Through nodes Min reaches people over the internet. One node keeps your mail while you are offline: switch it on for another, and the mail moves there.</string>
+    <string name="nodes_footer">Through a node Min reaches people over the internet. You and the person you write to need the same node: whoever has one shares its link or QR code. One node keeps your mail while you are offline: switch it on for another, and the mail moves there.</string>
     <string name="nodes_mail_here">Keep my mail here</string>
     <string name="nodes_heard">Heard on the network</string>
     <string name="nodes_not_heard">Not heard</string>

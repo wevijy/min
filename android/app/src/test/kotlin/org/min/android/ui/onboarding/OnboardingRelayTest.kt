@@ -71,6 +71,13 @@ class OnboardingRelayTest {
         assertTrue("relay stays on", app.relayForwarding)
     }
 
+    /** TASK-659: no node is built in; the first launch says where the internet comes from. */
+    @Test
+    fun a_newcomer_is_told_that_the_internet_needs_a_node() {
+        compose.setContent { MinTheme { OnboardingConnectStep(emptyList()) } }
+        compose.onNodeWithText(app.getString(R.string.onb_connect_internet)).assertExists()
+    }
+
     @Test
     fun the_asks_follow_the_start_chain_order() {
         assertEquals(
