@@ -43,6 +43,8 @@ STEPS=(
   "clock|clock|"
   "block|block|"
   "restart|restart|"
+  "relink|relink|n=3"
+  "minimised|minimised|n=4"
   "onetime|onetime|"
   "reports|reports|"
 )
