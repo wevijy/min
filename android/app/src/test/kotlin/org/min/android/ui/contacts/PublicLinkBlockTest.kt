@@ -34,6 +34,7 @@ class PublicLinkBlockTest {
     private val app = RuntimeEnvironment.getApplication()
     private var links = 0
     private var revocations = 0
+    private var sent = 0
 
     private fun show(active: Boolean) {
         compose.setContent {
@@ -45,6 +46,7 @@ class PublicLinkBlockTest {
                         revokeFailed = false,
                         onLink = { links++ },
                         onRevoke = { revocations++ },
+                        onSend = { sent++ },
                     )
                 }
             }
@@ -88,6 +90,9 @@ class PublicLinkBlockTest {
         tap(R.string.card_public_copy)
         assertEquals(1, links)
         compose.onAllNodesWithText(app.getString(R.string.card_public_warn)).assertCountEquals(0)
+        // TASK-928: and sent as a file at once.
+        tap(R.string.card_public_send)
+        assertEquals(1, sent)
 
         tap(R.string.card_public_revoke)
         compose.onNodeWithText(app.getString(R.string.card_public_revoke_warn)).assertIsDisplayed()

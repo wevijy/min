@@ -29,7 +29,7 @@ import org.min.android.ui.theme.MinMotion
 class SettingSearch(@StringRes val title: Int, @StringRes val synonyms: Int? = null)
 
 /**
- * TASK-726: the search entry of every registry row; null for the five cards
+ * TASK-726: the search entry of every registry row; null for the six cards
  * that explain rather than set something (decided 2026-12-17: not searched).
  *
  * The `when` has no `else`: a new [Setting] does not compile until it is
@@ -38,7 +38,7 @@ class SettingSearch(@StringRes val title: Int, @StringRes val synonyms: Int? = n
  */
 fun Setting.search(): SettingSearch? = when (this) {
     Setting.ACCOUNT_ENTRY -> SettingSearch(R.string.id_title, R.string.search_syn_account)
-    Setting.NOTIFICATIONS_OFF_CARD, Setting.PHRASE_CHECK_CARD -> null
+    Setting.NOTIFICATIONS_OFF_CARD, Setting.PHRASE_CHECK_CARD, Setting.BACKUP_CARD -> null
     Setting.PRIVACY_ENTRY -> SettingSearch(R.string.s_privacy)
     Setting.NOTIFICATIONS_ENTRY -> SettingSearch(R.string.s_notifications)
     Setting.NETWORK_ENTRY -> SettingSearch(R.string.s_net)

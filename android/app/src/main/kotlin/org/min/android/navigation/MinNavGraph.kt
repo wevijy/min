@@ -292,6 +292,7 @@ fun MinNavGraph(
                         onOpenInterface = { navController.navigate(Routes.INTERFACE) },
                         onOpenData = { navController.navigate(Routes.DATA) },
                         onCheckPhrase = { navController.navigate(Routes.PHRASE) },
+                        onOpenBackup = { navController.navigate(Routes.BACKUP) },
                         onOpenNotifications = { navController.navigate(Routes.NOTIFICATIONS) },
                         onOpenAbout = { navController.navigate(Routes.ABOUT) },
                         onOpenSearch = { navController.navigate(Routes.SETTINGS_SEARCH) },

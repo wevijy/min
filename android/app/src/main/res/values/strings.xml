@@ -13,11 +13,11 @@
     <string name="onb_err_create">Couldn\'t create the profile. Try again.</string>
     <!-- IDEXPORT base-3 M4: mandatory backup-phrase display on create -->
     <string name="onb_backup_title">Your recovery phrase</string>
-    <string name="onb_backup_hint">The only way to get your account back. Write the words on paper, in order, and keep them safe.</string>
+    <string name="onb_backup_hint">Write the words on paper, in order, and keep them safe. To get your account back on a new phone you will need this phrase, your password and a backup file. You can set the password and make the backup later: Settings → Account.</string>
     <string name="onb_backup_saved">Phrase written down</string>
     <string name="onb_connect_title">Min links phones directly</string>
-    <string name="onb_connect_body">Messages go from phone to phone over Bluetooth and Wi-Fi. Yours passes others\' messages on without reading them.</string>
-    <string name="onb_connect_internet">To write over the internet too, add a node later: Settings → Network.</string>
+    <string name="onb_connect_body">Messages go from phone to phone over Bluetooth and Wi-Fi. Your phone helps pass on other people\'s messages too, but cannot read them.</string>
+    <string name="onb_connect_internet">To write to people far away you will need a node: a computer or server that connects phones over the internet. You can add one later.</string>
     <string name="onb_connect_ask">The phone will now ask for:</string>
     <string name="onb_connect_notif">notifications</string>
     <string name="onb_connect_notif_why">so messages arrive while Min is closed</string>
@@ -30,7 +30,7 @@
     <string name="onb_connect_row">%1$s — %2$s</string>
     <string name="onb_connect_go">Allow and continue</string>
     <string name="onb_connect_next">Next</string>
-    <string name="onb_connect_limits">Limit the cost: Settings → Network</string>
+    <string name="onb_connect_limits">Choose how much data and battery this may use in Settings → Network</string>
     <string name="onb_phrase_show">Show</string>
     <string name="onb_phrase_hide">Hide</string>
     <string name="onb_phrase_hidden">The phrase is hidden. Tap Show to see the words.</string>
@@ -355,7 +355,7 @@
     <!-- TASK-428: Settings row while Min may not post notifications -->
     <string name="s_notif_off">Notifications are off</string>
     <string name="s_notif_off_sub">New messages arrive without a sound or a badge</string>
-    <string name="perm_notif_rationale">Min runs as a background mesh node. The notification is required so message delivery isn\'t interrupted in the background.</string>
+    <string name="perm_notif_rationale">Min keeps running in the background so that messages arrive at once. Without this notification Android would stop it.</string>
     <string name="perm_ble_rationale">Bluetooth lets Min relay messages to nearby devices without internet. Min does not use Bluetooth to derive location.</string>
 
     <!-- chat -->
@@ -881,7 +881,7 @@
     <string name="verify_peer_address">Contact\'s address</string>
     <string name="msg_status_stored_on_node">On a node, not picked up yet</string>
     <string name="pq_core_only">Your contact’s key is still on its way — it arrives when you are both online</string>
-    <string name="pq_unknown">This address is unknown yet — waiting for it to show up on the network</string>
+    <string name="pq_unknown">Waiting for them to come online</string>
     <string name="pq_card_taken">Needs a new link</string>
     <string name="chat_no_pair_note">%1$s will get your messages only after you two exchange contact cards.</string>
     <string name="chat_no_pair_action">Exchange cards</string>
@@ -1129,7 +1129,7 @@
     <string name="peer_addresses_footer">Needed only to match Min with a computer.</string>
     <!-- TASK-396: Nearby with contacts, the add-contact menu, the card sheet. -->
     <string name="battery_sheet_title">Let Min work in the background</string>
-    <string name="battery_sheet_body">Min works without servers, so messages reach you in the background only while Min itself keeps running. Let it skip battery optimization, or the phone puts Min to sleep and messages wait until you open it.</string>
+    <string name="battery_sheet_body">For messages to arrive at once, Min has to run in the background. Let it skip battery optimization, or the phone puts it to sleep and you see messages only when you open the app.</string>
     <string name="battery_sheet_allow">Allow</string>
     <string name="battery_sheet_later">Not now</string>
     <string name="net_background_label">Background work</string>
@@ -1192,13 +1192,17 @@
     <string name="nearby_add_contact">Add contact</string>
     <string name="card_tab_show">Show</string>
     <string name="card_tab_scan">Scan</string>
-    <string name="card_show_hint">Your friend holds the camera here until all frames are in.</string>
-    <string name="card_tap">Tap</string>
-    <string name="card_link">One-time link</string>
-    <string name="card_link_detail">For one person</string>
-    <string name="card_link_copied">One-time link copied</string>
-    <!-- TASK-807: an unused one-time link stops working 7 days after it is copied (ONE_TIME_CARD_LIFETIME_MS). -->
-    <string name="card_link_lifetime">Works for 7 days</string>
+    <string name="card_show_hint">Friend nearby? Open Scan in their Min and hold the camera on the code until all the dots fill in.</string>
+    <string name="card_tap">Tap phones</string>
+    <string name="card_link">Copy link</string>
+    <string name="card_link_copied">Link copied</string>
+    <string name="card_send_hint">Friend far away? Send them your card as a file in any messenger.</string>
+    <string name="card_send">Send card</string>
+    <!-- TASK-807: an unused one-time link stops working 7 days after it is made (ONE_TIME_CARD_LIFETIME_MS). -->
+    <string name="card_once_note">The file and the link are for one person and work for 7 days.</string>
+    <string name="card_file_message">This is my contact card in Min. Install Min and open this file in it.</string>
+    <string name="card_file_pick">Open a card file</string>
+    <string name="card_public_send">Send public card</string>
     <!-- TASK-595: the public link on "Show" — works for everyone who has it until revoked. -->
     <string name="card_public">Public link</string>
     <string name="card_public_detail">For many people, until you revoke it</string>
@@ -1212,10 +1216,10 @@
     <string name="card_public_revoke_failed">Could not revoke the link — it still works. Try again.</string>
     <!-- TASK-414: the field for a friend's card link on "Scan". -->
     <string name="card_link_placeholder" translatable="false">min://intro…</string>
-    <string name="card_link_label">Or paste your friend\'s link</string>
+    <string name="card_link_label">Did your friend send a card as a link or a file?</string>
     <string name="card_link_paste">Paste</string>
     <string name="card_link_clear_cd">Clear the link</string>
-    <string name="card_link_bad">That is not a Min contact card link. Ask your friend to copy it again.</string>
+    <string name="card_link_bad">This is not a Min contact card. Ask your friend to send it again.</string>
     <string name="card_link_paused">Camera paused</string>
     <string name="card_link_read_cd">Contact card read from the link</string>
     <string name="card_frames_cd">Frame %1$d of %2$d</string>
@@ -1277,7 +1281,9 @@
     <string name="onb_check_ok">Check</string>
     <string name="onb_check_later">Check later</string>
     <string name="phrase_check_reminder">Check your recovery phrase</string>
-    <string name="phrase_check_reminder_sub">Without it, the account cannot be restored on another phone.</string>
+    <string name="phrase_check_reminder_sub">Without these words you cannot get your account back on a new phone.</string>
+    <string name="backup_card_title">Save a backup</string>
+    <string name="backup_card_sub">The phrase alone is not enough: to get your account back you also need the backup file and your password.</string>
     <string name="phrase_check_passed">Phrase checked.</string>
     <string name="recovery_forgot">Forgot the password?</string>
     <string name="recovery_forgot_title">Without the password this data cannot be opened</string>
@@ -1511,6 +1517,7 @@
     <string name="chat_empty_near">%1$s is nearby — write, the message arrives at once.</string>
     <string name="chat_empty_online">%1$s is online — write, the message leaves at once.</string>
     <string name="chat_empty_away">Write — the message waits and leaves when %1$s is online.</string>
+    <string name="chat_empty_away_no_node">Write — the message leaves when you and %1$s are near each other. To write from far away, add a node you both use: Settings → Network.</string>
     <string name="photo_preview_close">Close</string>
     <string name="photo_caption_hint">Caption…</string>
     <string name="photo_cost_shrunk">Normal quality — %1$s. Hold Send to send the original.</string>

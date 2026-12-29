@@ -2,8 +2,9 @@
 package org.min.android.ui.contacts
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -25,11 +26,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -37,6 +40,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 import org.min.android.R
 import org.min.android.ui.chats.ChatsPlace
 import org.min.android.ui.chats.placeTag
@@ -50,7 +54,9 @@ import org.min.android.ui.nfc.NfcExchangeUi
 import org.min.android.ui.nfc.NfcExchangeViewModel
 import org.min.android.ui.nfc.NfcNotice
 import org.min.android.ui.theme.MinMotion
+import org.min.android.ui.theme.MinSpacing
 import org.min.android.ui.theme.minColors
+import org.min.android.uri.readCardFile
 
 /** Which half of the card sheet is open. */
 enum class CardSheetMode { SHOW, SCAN }
@@ -210,6 +216,16 @@ private fun CardPane(
     dispatch: (CardSheetEvent) -> Unit,
     openChat: (String, String) -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // TASK-928: a friend's card saved as a file. A file that is not a card is
+    // an empty paste: the field says so under it.
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch { dispatch(CardSheetEvent.Paste(readCardFile(context, uri).orEmpty())) }
+        }
+    }
+    val pickFile = { picker.launch(arrayOf("*/*")) }
     when (tab) {
         CardSheetMode.SHOW -> CardShowPane(
             frames = ui.qrFrames,
@@ -220,6 +236,9 @@ private fun CardPane(
             publicLink = ui.publicLink,
             onPublicLink = vm::exportPublicLink,
             onRevokePublic = vm::revokePublicLink,
+            onSend = vm::exportFile,
+            onSendPublic = vm::exportPublicFile,
+            onSendOpened = vm::dismissNotice,
         )
         CardSheetMode.SCAN -> CardScanPane(
             scan = ui.scan,
@@ -236,6 +255,7 @@ private fun CardPane(
             },
             onConfirmLink = { dispatch(CardSheetEvent.ConfirmLink) },
             onWriteLink = { dispatch(CardSheetEvent.WriteLink) },
+            onPickFile = pickFile,
             onTap = { dispatch(CardSheetEvent.OpenTap) },
         )
     }
@@ -247,7 +267,7 @@ private fun CardPane(
  * for anybody else.
  */
 internal fun linkAnswer(notice: NfcNotice?, knownAs: (String) -> String?): CardSheetEvent? = when (notice) {
-    null, is NfcNotice.LinkReady, is NfcNotice.PublicRevokeFailed, is NfcNotice.Added -> null
+    null, is NfcNotice.LinkReady, is NfcNotice.FileReady, is NfcNotice.PublicRevokeFailed, is NfcNotice.Added -> null
     // TASK-584: the peek, which wrote nothing, answers the paste.
     is NfcNotice.LinkPeeked -> {
         // TASK-863: a saved contact's card is taken in without asking, a blocked one's never;

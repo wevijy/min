@@ -81,7 +81,7 @@ class LargeTextLayoutTest {
     fun card_buttons_keep_their_words_whole() {
         // 20 dp: the margins of the card sheet on each side.
         show { Column(Modifier.padding(horizontal = 20.dp)) { CardShowPane(frames = null, me = null, notice = null, onTap = {}, onLink = {}) } }
-        for (id in listOf(R.string.card_tap, R.string.card_link, R.string.card_link_detail)) {
+        for (id in listOf(R.string.card_tap, R.string.card_link, R.string.card_send)) {
             assertEquals(res.getString(id), drawn(res.getString(id)))
         }
     }

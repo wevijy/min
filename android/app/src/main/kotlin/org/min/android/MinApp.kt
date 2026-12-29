@@ -2,14 +2,14 @@
 package org.min.android
 
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.os.Handler
 import android.os.Looper
-import android.content.BroadcastReceiver
-import android.content.IntentFilter
 import android.os.SystemClock
 import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
@@ -28,8 +28,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.min.android.diag.CounterTotals
 import org.min.android.di.AppContainer
+import org.min.android.diag.CounterTotals
 import org.min.android.diag.CrashLog
 import org.min.android.diag.DiagExits
 import org.min.android.diag.DiagJournal
@@ -47,22 +47,23 @@ import org.min.android.service.ApkInstall
 import org.min.android.service.ConscryptTlsConnector
 import org.min.android.service.DekUnlocks
 import org.min.android.service.MinService
-import org.min.android.service.startedUnlessRefused
 import org.min.android.service.NodeRepository
 import org.min.android.service.NotificationContent
 import org.min.android.service.OutgoingCopy
+import org.min.android.service.PlatformInstallSessions
 import org.min.android.service.PowerReading
 import org.min.android.service.PowerStateReader
 import org.min.android.service.TempFiles
-import org.min.android.service.PlatformInstallSessions
+import org.min.android.service.startedUnlessRefused
+import org.min.android.store.ContactPhotoStore
 import org.min.android.store.ContactPrefs
 import org.min.android.store.FileLimitsStore
 import org.min.android.store.InterfaceStore
-import org.min.android.store.ContactPhotoStore
 import org.min.android.store.ProfilePhotoStore
 import org.min.android.store.ProfileStore
 import org.min.android.ui.applock.ExternalResultHold
 import org.min.android.ui.backup.BackupSaveWatch
+import org.min.android.uri.CardFile
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi
@@ -101,6 +102,11 @@ class MinApp : Application() {
             // TASK-464: how the previous processes ended (a background kill
             // leaves no line of its own).
             runCatching { DiagExits.note(this@MinApp, prefs) }
+        }
+        // TASK-928: a contact card handed to another app some time ago.
+        sec9Scope.launch(Dispatchers.IO) {
+            runCatching { CardFile.sweep(cacheDir, System.currentTimeMillis()) }
+                .onFailure { Timber.w(it, "card file sweep failed") }
         }
         // TASK-713: stripped photo copies left by a process that died mid-seal.
         sec9Scope.launch(Dispatchers.IO) {

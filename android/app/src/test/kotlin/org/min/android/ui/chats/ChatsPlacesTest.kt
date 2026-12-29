@@ -156,6 +156,10 @@ class ChatsPlacesTest {
         "NEAR_SECTION",
         "OTHERS_SECTION",
         "PEER_STATUS",
+        // TASK-928: the card as a file, sent and opened.
+        "CARD_SEND",
+        "CARD_PUBLIC_SEND",
+        "CARD_FILE_PICK",
         // TASK-677 (question 7): the delivery of one's own last message on the row.
         "ROW_DELIVERY",
         // TASK-678 (question 6): what is done about the person, on their card.

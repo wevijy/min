@@ -85,6 +85,7 @@ class LinkContactConfirmTest {
                         onClearLink = { host.dispatch(CardSheetEvent.ClearLink) },
                         onConfirmLink = { host.dispatch(CardSheetEvent.ConfirmLink) },
                         onWriteLink = { host.dispatch(CardSheetEvent.WriteLink) },
+                        onPickFile = {},
                         onTap = {},
                     )
                 }

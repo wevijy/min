@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.contacts
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
-import org.min.android.ui.nfc.exportFailureText
-import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,10 +45,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.min.android.R
-import org.min.android.ui.chats.ChatsPlace
-import org.min.android.ui.chats.placeTag
 import org.min.android.qr.IntroQr
 import org.min.android.security.SensitiveClipboard
+import org.min.android.ui.chats.ChatsPlace
+import org.min.android.ui.chats.placeTag
 import org.min.android.ui.components.AnimatedQr
 import org.min.android.ui.components.CopyFeedback
 import org.min.android.ui.components.MinIcons
@@ -57,11 +56,15 @@ import org.min.android.ui.components.copyPulse
 import org.min.android.ui.components.rememberCopyFeedback
 import org.min.android.ui.identity.IdentityUi
 import org.min.android.ui.nfc.NfcNotice
+import org.min.android.ui.nfc.exportFailureText
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
+import org.min.android.ui.theme.MinSpacing
 import org.min.android.ui.theme.QrPaper
 import org.min.android.ui.theme.minColors
+import org.min.android.uri.CardFile
+import timber.log.Timber
 
 /**
  * TASK-396 (artboard `Card`): my card as a loop of QR frames, my name, and
@@ -80,6 +83,9 @@ internal fun CardShowPane(
     publicLink: Boolean = false,
     onPublicLink: () -> Unit = {},
     onRevokePublic: () -> Unit = {},
+    onSend: () -> Unit = {},
+    onSendPublic: () -> Unit = {},
+    onSendOpened: () -> Unit = {},
 ) {
     var shown by remember(frames) { mutableIntStateOf(0) }
     Box(
@@ -117,13 +123,7 @@ internal fun CardShowPane(
             )
         }
     }
-    Text(
-        stringResource(R.string.card_show_hint),
-        color = MaterialTheme.minColors.text2,
-        style = MaterialTheme.typography.bodyMedium,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.widthIn(max = CARD_TEXT).placeTag(ChatsPlace.CARD_SHOW_HINT),
-    )
+    CardHint(R.string.card_show_hint, Modifier.placeTag(ChatsPlace.CARD_SHOW_HINT))
     (notice as? NfcNotice.ExportFailed)?.let {
         Text(
             stringResource(exportFailureText(it)),
@@ -148,45 +148,64 @@ internal fun CardShowPane(
             if (ready.public) publicFeedback.copied() else feedback.copied()
         }
     }
-    // TASK-806: the one-time link and the public one say whom they are for,
-    // so the first is not taken for a permanent address; both buttons keep
-    // the height of the taller.
+    // TASK-928: the file is handed over once; the notice goes, or coming back
+    // to this tab would open the list of apps again.
+    val file = (notice as? NfcNotice.FileReady)?.file
+    LaunchedEffect(file) {
+        if (file != null) {
+            onSendOpened()
+            runCatching { CardFile.share(context, file) }.onFailure { Timber.w(it, "card file not shared") }
+        }
+    }
+    // TASK-928: near — the code above; far — a file, which no messenger cuts.
+    CardHint(R.string.card_send_hint, Modifier.padding(top = MinSpacing.s8))
+    CardPrimaryButton(
+        MinIcons.Share,
+        stringResource(R.string.card_send),
+        onSend,
+        Modifier.fillMaxWidth().placeTag(ChatsPlace.CARD_SEND),
+    )
     Row(
         modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
-        CardButton(MinIcons.Tap, stringResource(R.string.card_tap), onTap, Modifier.weight(1f).fillMaxHeight().placeTag(ChatsPlace.CARD_TAP), iconAbove = true)
+        CardButton(
+            MinIcons.Tap,
+            stringResource(R.string.card_tap),
+            onTap,
+            Modifier.weight(1f).fillMaxHeight().placeTag(ChatsPlace.CARD_TAP),
+            iconAbove = true,
+        )
         CardButton(
             MinIcons.Link,
             // TASK-719 (design audit №7): "Link copied" is the snackbar's; the label stays.
             stringResource(R.string.card_link),
             onLink,
             Modifier.weight(1f).fillMaxHeight().copyPulse(feedback).placeTag(ChatsPlace.CARD_LINK),
-            detail = stringResource(R.string.card_link_detail),
             iconAbove = true,
         )
     }
-    // TASK-807: an unused one-time link stops working after 7 days; the
-    // line sits in the Link column so it is not read as the public link's.
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
-    ) {
-        Spacer(Modifier.weight(1f))
-        Text(
-            stringResource(R.string.card_link_lifetime),
-            color = MaterialTheme.minColors.text2,
-            style = MaterialTheme.typography.bodySmall,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.weight(1f),
-        )
-    }
+    // TASK-806, TASK-807: whom the one-time card is for and how long it lives.
+    CardHint(R.string.card_once_note)
     PublicLinkBlock(
         active = publicLink,
         copied = publicFeedback,
         revokeFailed = notice is NfcNotice.PublicRevokeFailed,
         onLink = onPublicLink,
         onRevoke = onRevokePublic,
+        onSend = onSendPublic,
+    )
+}
+
+/** A quiet line of the card sheet: what the control next to it is for. */
+@Composable
+private fun CardHint(@StringRes text: Int, modifier: Modifier = Modifier) {
+    Text(
+        stringResource(text),
+        color = MaterialTheme.minColors.text2,
+        style = MaterialTheme.typography.bodyMedium,
+        textAlign = TextAlign.Center,
+        modifier = modifier.widthIn(max = CARD_TEXT),
     )
 }
 
@@ -207,6 +226,7 @@ internal fun PublicLinkBlock(
     revokeFailed: Boolean,
     onLink: () -> Unit,
     onRevoke: () -> Unit,
+    onSend: () -> Unit = {},
 ) {
     var ask by remember { mutableStateOf<PublicAsk?>(null) }
     Column(
@@ -241,6 +261,12 @@ internal fun PublicLinkBlock(
                     )
                 }
                 if (active) {
+                    CardButton(
+                        MinIcons.Share,
+                        stringResource(R.string.card_public_send),
+                        onSend,
+                        Modifier.fillMaxWidth().placeTag(ChatsPlace.CARD_PUBLIC_SEND),
+                    )
                     Text(
                         stringResource(R.string.card_public_revoke),
                         color = MaterialTheme.minColors.text2,

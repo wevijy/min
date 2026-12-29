@@ -590,7 +590,7 @@ fun ChatScreen(
                     },
                 )
             } else if (shown == FeedMode.EMPTY) {
-                EmptyChatHint(if (isSaved) null else presence, peerName, Modifier.padding(bottom = barHeight))
+                EmptyChatHint(if (isSaved) null else presence, peerName, ui.activeNodes.isNotEmpty(), Modifier.padding(bottom = barHeight))
             } else {
                 LazyColumn(
                     state = listState,
@@ -1066,15 +1066,18 @@ internal fun ChatTrustBanner(
 
 /**
  * TASK-691 §7: the empty chat says what happens next, by where the peer is
- * ([presence]; `null` in Saved, which keeps its plain line).
+ * ([presence]; `null` in Saved, which keeps its plain line). TASK-925: with no
+ * node on ([hasNode]) a person out of reach never "comes online" here — the
+ * message goes when the phones meet, and the line says so.
  */
 @Composable
-private fun EmptyChatHint(presence: org.min.android.ui.nearby.Presence?, peerName: String, modifier: Modifier) {
+internal fun EmptyChatHint(presence: org.min.android.ui.nearby.Presence?, peerName: String, hasNode: Boolean, modifier: Modifier = Modifier) {
     val text = when (presence) {
         null -> stringResource(R.string.chat_empty)
         is org.min.android.ui.nearby.Presence.Near -> stringResource(R.string.chat_empty_near, peerName)
         org.min.android.ui.nearby.Presence.Far -> stringResource(R.string.chat_empty_online, peerName)
-        is org.min.android.ui.nearby.Presence.Away -> stringResource(R.string.chat_empty_away, peerName)
+        is org.min.android.ui.nearby.Presence.Away ->
+            stringResource(if (hasNode) R.string.chat_empty_away else R.string.chat_empty_away_no_node, peerName)
     }
     Box(modifier = modifier.fillMaxSize().padding(horizontal = MinSpacing.s32), contentAlignment = Alignment.Center) {
         // TASK-814: on the feed, so on the wallpaper — it takes the feed pill.

@@ -54,6 +54,7 @@ enum class Setting(val page: SettingsPage) {
     ACCOUNT_ENTRY(SettingsPage.HUB),
     NOTIFICATIONS_OFF_CARD(SettingsPage.HUB),
     PHRASE_CHECK_CARD(SettingsPage.HUB),
+    BACKUP_CARD(SettingsPage.HUB),
     PRIVACY_ENTRY(SettingsPage.HUB),
     NOTIFICATIONS_ENTRY(SettingsPage.HUB),
     NETWORK_ENTRY(SettingsPage.HUB),

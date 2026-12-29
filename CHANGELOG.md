@@ -25,9 +25,14 @@ a user or a packager would care about.
 - A tap on a node in Settings → Network opens its page: change the server and port, share the node as a QR code or a link, keep mail on it, remove it. The list shows how fast a connected node answers and has a switch to connect each one.
 - `deploy/release.sh` builds the node for x86_64 and ARM from one commit in one run and signs both together.
 - The first launch and Settings → Network say how to write over the internet: no node is built in, and both people need the same one.
+- "Send card" sends your contact card as a file through any messenger; your friend opens the file and Min offers to add you. The link was too long for a single message.
+- Settings remind you to save a backup once the recovery phrase is checked: the phrase alone does not bring an account back.
 
 ### Fixed
 
+- The recovery phrase screen says what a new phone needs: the phrase, the password and the backup file. It used to promise that the phrase was enough.
+- An empty chat with someone far away says that a common node is needed, instead of promising that the message leaves when they come online.
+- The question about working in the background comes with the first contact, not over the empty first screen.
 - "Write" on a card opened from a link adds the contact before the chat opens. It used to open a chat with nobody behind it: the name turned into letters and digits and the message never arrived.
 - A Bluetooth call the radio fails is made again at once, so a contact nearby connects sooner after Min starts.
 - A changed profile photo that waited while Min was locked goes to your contacts as soon as you unlock; before, it could wait up to an hour.

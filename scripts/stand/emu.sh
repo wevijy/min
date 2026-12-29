@@ -111,7 +111,9 @@ up() {
 }
 install_one() {
   $A -s emulator-$1 uninstall $PKG
-  $A -s emulator-$1 install -t -g $2 | command grep -q Success
+  $A -s emulator-$1 install -t -g $2 | command grep -q Success || return 1
+  # Exempt already: the battery question comes with the first contact and would cover a scene.
+  $A -s emulator-$1 shell dumpsys deviceidle whitelist +$PKG
 }
 onboard_one() {
   local p=$1
@@ -122,7 +124,6 @@ onboard_one() {
   ui $p has @string/onb_connect_title --timeout 20 && ui $p tap @string/onb_connect_next --timeout 5 || return 1
   ui $p tap @string/onb_backup_saved --timeout 10 || return 1
   ui $p tap @string/onb_check_later --timeout 10 || return 1
-  ui $p tap @string/battery_sheet_later --timeout 15
   ui $p has @string/tab_nearby --timeout 10
 }
 # The one-time link goes to the clipboard only; pasted into the Scan tab of

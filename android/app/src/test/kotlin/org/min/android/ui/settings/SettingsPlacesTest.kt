@@ -134,6 +134,7 @@ class SettingsPlacesTest {
      */
     private val INSIDE = setOf(
         "SHOW_PHRASE",
+        "BACKUP_CARD",
         "DELETE_CHAT_FILES",
         "KEPT_FILES",
     )

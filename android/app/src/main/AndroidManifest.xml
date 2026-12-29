@@ -132,6 +132,27 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="min" android:host="node" />
             </intent-filter>
+
+            <!-- TASK-928: a contact card sent as a file. A messenger that keeps
+                 the file's name in the address is matched by the name, whatever
+                 type it gives; one that hides it, by the type of an unknown
+                 file. `CardFile.read` refuses what is not a card. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.mincard" />
+                <data android:pathPattern=".*\\..*\\.mincard" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data
+                    android:scheme="content"
+                    android:mimeType="application/octet-stream" />
+            </intent-filter>
         </activity>
 
         <service

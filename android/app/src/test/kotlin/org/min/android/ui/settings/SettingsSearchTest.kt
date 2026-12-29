@@ -18,7 +18,7 @@ import org.robolectric.annotation.Config
 /**
  * TASK-726 (decided 2026-12-17): search in Settings finds every row of the
  * registry by the title it shows, in both languages, and opens its page; a
- * row people call by another word is found by it and says so; the five
+ * row people call by another word is found by it and says so; the six
  * explanation cards are not searched; a query typed in the other keyboard
  * layout is read in the right one. The rows are read from the app's own
  * string resources, so a renamed row is searched by its new name.
@@ -30,6 +30,7 @@ class SettingsSearchTest {
     private val cards = setOf(
         Setting.NOTIFICATIONS_OFF_CARD,
         Setting.PHRASE_CHECK_CARD,
+        Setting.BACKUP_CARD,
         Setting.STORAGE_SUMMARY,
         Setting.BACKUP_NOTE,
         Setting.VPN_HINT,
@@ -46,7 +47,7 @@ class SettingsSearchTest {
 
     @Test
     fun every_setting_found_by_its_title() {
-        assertEquals("only the five cards are left out", cards, Setting.entries.filter { it.search() == null }.toSet())
+        assertEquals("only the six cards are left out", cards, Setting.entries.filter { it.search() == null }.toSet())
         var checked = 0
         for (language in LANGUAGES) {
             val entries = searchEntries(res(language))

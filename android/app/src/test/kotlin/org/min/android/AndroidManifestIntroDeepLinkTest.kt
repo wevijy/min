@@ -89,18 +89,17 @@ class AndroidManifestIntroDeepLinkTest {
     }
 
     @Test
-    fun only_intro_and_node_have_a_data_element() {
+    fun only_intro_and_node_links_open_min() {
         // ONBOARD-1 — intro; TASK-718 — node. contact / invite stay paste-only.
-        // Exactly two `<data` must be in the manifest as a whole. Zero here
-        // would mean "the edit was not seen", not "there are no schemes" —
-        // the manifest is already read by the test above.
-        val text = manifestText()
-        val dataElements = MainSourceTree.countOf(text, "<data")
+        // Zero here would mean "the edit was not seen", not "there are no
+        // schemes" — the manifest is already read by the test above.
+        val schemes = Regex("android:scheme=\"([^\"]*)\"").findAll(manifestText()).map { it.groupValues[1] }.toList()
         assertEquals(
-            "the manifest must keep exactly two <data> (min://intro, min://node); " +
-                "contact/invite are paste-only",
+            "exactly two links open Min (min://intro, min://node); contact/invite are paste-only",
             2,
-            dataElements,
+            schemes.count { it == "min" },
         )
+        // TASK-928: besides them only a card's file, handed over by another app.
+        assertEquals(setOf("min", "content"), schemes.toSet())
     }
 }

@@ -2,11 +2,11 @@
 package org.min.android
 
 import android.Manifest
-import org.min.android.ui.settings.AppLanguage
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
@@ -18,12 +18,11 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.SystemClock
 import android.view.WindowManager
-import androidx.annotation.VisibleForTesting
-import androidx.activity.compose.setContent
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.fragment.app.FragmentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.VisibleForTesting
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -39,15 +38,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.flow.first
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.di.AppContainer
-import org.min.android.navigation.MinNavGraph
 import org.min.android.navigation.GatedApp
+import org.min.android.navigation.MinNavGraph
 import org.min.android.security.AppLockVault
 import org.min.android.security.IdentityDek
 import org.min.android.security.ScreenSecurityPolicy
@@ -75,6 +77,7 @@ import org.min.android.ui.components.MinNotices
 import org.min.android.ui.gate.BluetoothGateScreen
 import org.min.android.ui.gate.rememberBluetoothGateBlocker
 import org.min.android.ui.recovery.RecoveryGateScreen
+import org.min.android.ui.settings.AppLanguage
 import org.min.android.ui.settings.OldCopiesDialog
 import org.min.android.ui.theme.BUTTON_NAV_DARK_SCRIM
 import org.min.android.ui.theme.BUTTON_NAV_LIGHT_SCRIM
@@ -83,6 +86,7 @@ import org.min.android.ui.theme.SystemBarAppearance
 import org.min.android.ui.theme.isButtonNavigation
 import org.min.android.ui.theme.resolveAppDark
 import org.min.android.ui.theme.systemBarAppearance
+import org.min.android.uri.readCardFile
 import timber.log.Timber
 
 /**
@@ -231,6 +235,12 @@ class MainActivity : FragmentActivity() {
     private fun consumeIntroLink() {
         val i = intent ?: return
         val uri = i.data ?: return
+        // TASK-928: the same card as a file from another app.
+        if (i.action == Intent.ACTION_VIEW && uri.scheme == ContentResolver.SCHEME_CONTENT) {
+            i.data = null
+            lifecycleScope.launch { pendingIntroLink.value = readCardFile(this@MainActivity, uri).orEmpty() }
+            return
+        }
         if (uri.scheme != "min" || uri.host != "intro") return
         i.data = null
         pendingIntroLink.value = uri.toString()
@@ -452,14 +462,19 @@ class MainActivity : FragmentActivity() {
                         )
                         // TASK-451: over the app, not over a gate — a locked Min
                         // shows the sheet once it is unlocked.
-                        if (batterySheet.value) {
+                        // TASK-925: and not before there is somebody whose messages
+                        // it is about — over the empty first screen it said nothing.
+                        val hasContacts = viewModel<NodeViewModel>(viewModelStoreOwner = this@MainActivity)
+                            .state.collectAsStateWithLifecycle().value.contacts.isNotEmpty()
+                        val batteryAsked = batterySheet.value && hasContacts
+                        if (batteryAsked) {
                             BatteryExemptionSheet(
                                 onAllow = { answerBatterySheet(allow = true) },
                                 onLater = { answerBatterySheet(allow = false) },
                             )
                         }
                         // TASK-748: after the start questions, over the app.
-                        oldCopies.value?.takeIf { !batterySheet.value }?.let { found ->
+                        oldCopies.value?.takeIf { !batteryAsked }?.let { found ->
                             OldCopiesDialog(
                                 found = found,
                                 onDelete = { answerOldCopies(found, delete = true) },
@@ -892,6 +907,7 @@ class MainActivity : FragmentActivity() {
      * battery-optimization question ([shouldOfferBatteryExemption]). It comes
      * after the Bluetooth answer, so it never covers a system question, and
      * only once Min is onboarded: before that no node runs in the background.
+     * Set here, it is drawn once there is a contact (TASK-925).
      */
     private fun maybeOfferBatteryExemption() {
         val app = MinApp.from(this)

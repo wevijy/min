@@ -13,11 +13,11 @@
     <string name="onb_err_create">Не удалось создать профиль. Попробуйте ещё раз.</string>
     <!-- IDEXPORT base-3 M4: обязательный показ backup-фразы при создании -->
     <string name="onb_backup_title">Ваша фраза восстановления</string>
-    <string name="onb_backup_hint">Только по ней можно вернуть аккаунт. Запишите слова на бумаге по порядку и храните в надёжном месте.</string>
+    <string name="onb_backup_hint">Запишите слова по порядку на бумаге и храните в надёжном месте. Чтобы вернуть аккаунт на новом телефоне, понадобятся эта фраза, пароль и файл копии. Пароль и копию можно сделать позже: Настройки → Аккаунт.</string>
     <string name="onb_backup_saved">Фраза записана</string>
     <string name="onb_connect_title">Min связывает телефоны напрямую</string>
-    <string name="onb_connect_body">Сообщения идут от телефона к телефону по Bluetooth и Wi-Fi. Ваш передаёт и чужие — не читая их.</string>
-    <string name="onb_connect_internet">Чтобы писать и через интернет, позже добавьте узел: Настройки → Сеть.</string>
+    <string name="onb_connect_body">Сообщения идут от телефона к телефону по Bluetooth и Wi-Fi. Ваш телефон помогает передавать и чужие, но прочитать их не может.</string>
+    <string name="onb_connect_internet">Чтобы переписываться издалека, понадобится узел — компьютер или сервер, через который телефоны связываются по интернету. Добавить его можно позже.</string>
     <string name="onb_connect_ask">Сейчас телефон попросит:</string>
     <string name="onb_connect_notif">уведомления</string>
     <string name="onb_connect_notif_why">чтобы сообщения приходили, когда Min закрыт</string>
@@ -30,7 +30,7 @@
     <string name="onb_connect_row">%1$s — %2$s</string>
     <string name="onb_connect_go">Разрешить и продолжить</string>
     <string name="onb_connect_next">Далее</string>
-    <string name="onb_connect_limits">Ограничить расход: Настройки → Сеть</string>
+    <string name="onb_connect_limits">Сколько трафика и заряда на это тратить, выбирается в Настройки → Сеть</string>
     <string name="onb_phrase_show">Показать</string>
     <string name="onb_phrase_hide">Скрыть</string>
     <string name="onb_phrase_hidden">Фраза скрыта. Нажмите «Показать», чтобы увидеть слова.</string>
@@ -332,7 +332,7 @@
     <string name="svc_reconnecting">Переподключение…</string>
     <string name="svc_stop">Остановить</string>
     <string name="svc_channel">Фоновая работа Min</string>
-    <string name="perm_notif_rationale">Min работает как фоновый узел mesh-сети. Уведомление обязательно, чтобы доставка сообщений не прерывалась в фоне.</string>
+    <string name="perm_notif_rationale">Min всё время работает в фоне, чтобы сообщения приходили сразу. Без этого уведомления Android его остановит.</string>
     <string name="perm_ble_rationale">Bluetooth нужен, чтобы передавать сообщения соседним устройствам без интернета. Min не использует Bluetooth для определения местоположения.</string>
 
     <!-- MSGR-NOTIFY: пропущенные сообщения (отдельный канал, heads-up) -->
@@ -889,7 +889,7 @@
     <string name="msg_status_stored_on_node">На узле, получатель ещё не забрал</string>
     <!-- ONBOARD-PQ-BOUND-NOT-IN-UI: состояние знакомства, а не связи. -->
     <string name="pq_core_only">Ключ собеседника ещё в пути — придёт, когда вы оба будете в сети</string>
-    <string name="pq_unknown">Пока не знаем этот адрес — ждём, когда он появится в сети</string>
+    <string name="pq_unknown">Ждём, когда появится в сети</string>
     <string name="pq_card_taken">Нужна новая ссылка</string>
     <string name="chat_no_pair_note">%1$s получит ваши сообщения, только когда вы обменяетесь визитками.</string>
     <string name="chat_no_pair_action">Обменяться визитками</string>
@@ -1141,7 +1141,7 @@
     <string name="peer_addresses_footer">Нужен, только если сверяете Min с компьютером.</string>
     <!-- TASK-396: Nearby with contacts, the add-contact menu, the card sheet. -->
     <string name="battery_sheet_title">Пусть Min работает в фоне</string>
-    <string name="battery_sheet_body">Min работает без серверов, поэтому сообщения приходят в фоне, только пока работает сам Min. Разрешите ему не экономить батарею — иначе телефон усыпит Min, и сообщения будут ждать, пока вы его не откроете.</string>
+    <string name="battery_sheet_body">Чтобы сообщения приходили сразу, Min должен работать в фоне. Разрешите ему не экономить батарею, иначе телефон его усыпит и вы увидите сообщения, только когда откроете приложение.</string>
     <string name="battery_sheet_allow">Разрешить</string>
     <string name="battery_sheet_later">Не сейчас</string>
     <string name="net_background_label">Работа в фоне</string>
@@ -1200,12 +1200,16 @@
     <string name="nearby_add_contact">Добавить контакт</string>
     <string name="card_tab_show">Показать</string>
     <string name="card_tab_scan">Сканировать</string>
-    <string name="card_show_hint">Друг держит камеру на коде, пока не соберутся все кадры.</string>
-    <string name="card_tap">Касание</string>
-    <string name="card_link">Одноразовая ссылка</string>
-    <string name="card_link_detail">Для одного человека</string>
-    <string name="card_link_copied">Одноразовая ссылка скопирована</string>
-    <string name="card_link_lifetime">Действует 7 дней</string>
+    <string name="card_show_hint">Друг рядом? В его Min откройте «Сканировать» и держите камеру на коде, пока не заполнятся все точки.</string>
+    <string name="card_tap">Приложить телефоны</string>
+    <string name="card_link">Скопировать ссылку</string>
+    <string name="card_link_copied">Ссылка скопирована</string>
+    <string name="card_send_hint">Друг далеко? Отправьте ему визитку файлом в любом мессенджере.</string>
+    <string name="card_send">Отправить визитку</string>
+    <string name="card_once_note">Файл и ссылка — для одного человека, действуют 7 дней.</string>
+    <string name="card_file_message">Это моя визитка в Min. Установите Min и откройте в нём этот файл.</string>
+    <string name="card_file_pick">Открыть файл с визиткой</string>
+    <string name="card_public_send">Отправить публичную визитку</string>
     <!-- TASK-595: the public link on "Show" — works for everyone who has it until revoked. -->
     <string name="card_public">Публичная ссылка</string>
     <string name="card_public_detail">Для многих, пока не отзовёте</string>
@@ -1218,10 +1222,10 @@
     <string name="card_public_revoke_confirm">Отозвать</string>
     <string name="card_public_revoke_failed">Не удалось отозвать ссылку — она ещё работает. Попробуйте снова.</string>
     <!-- TASK-414: поле для ссылки-визитки друга на «Сканировать». -->
-    <string name="card_link_label">Или вставьте ссылку друга</string>
+    <string name="card_link_label">Друг прислал визитку ссылкой или файлом?</string>
     <string name="card_link_paste">Вставить</string>
     <string name="card_link_clear_cd">Очистить ссылку</string>
-    <string name="card_link_bad">Это не ссылка-визитка Min. Попросите друга скопировать её ещё раз.</string>
+    <string name="card_link_bad">Это не визитка Min. Попросите друга отправить её ещё раз.</string>
     <string name="card_link_paused">Камера на паузе</string>
     <string name="card_link_read_cd">Визитка прочитана из ссылки</string>
     <string name="card_frames_cd">Кадр %1$d из %2$d</string>
@@ -1283,7 +1287,9 @@
     <string name="onb_check_ok">Проверить</string>
     <string name="onb_check_later">Проверю позже</string>
     <string name="phrase_check_reminder">Проверьте фразу восстановления</string>
-    <string name="phrase_check_reminder_sub">Без неё аккаунт не восстановить на другом телефоне.</string>
+    <string name="phrase_check_reminder_sub">Без этих слов аккаунт не вернуть на новом телефоне.</string>
+    <string name="backup_card_title">Сохраните резервную копию</string>
+    <string name="backup_card_sub">Одной фразы мало: чтобы вернуть аккаунт, нужны ещё файл копии и пароль.</string>
     <string name="phrase_check_passed">Фраза проверена.</string>
     <string name="recovery_forgot">Забыли пароль?</string>
     <string name="recovery_forgot_title">Без пароля эти данные не открыть</string>
@@ -1521,6 +1527,7 @@
     <string name="chat_empty_near">%1$s рядом — напишите, сообщение дойдёт сразу.</string>
     <string name="chat_empty_online">%1$s в сети — напишите, сообщение уйдёт сразу.</string>
     <string name="chat_empty_away">Напишите — сообщение подождёт и уйдёт, когда %1$s появится в сети.</string>
+    <string name="chat_empty_away_no_node">Напишите — сообщение уйдёт, когда вы с %1$s окажетесь рядом. Для связи издалека добавьте общий узел: Настройки → Сеть.</string>
     <string name="photo_preview_close">Закрыть</string>
     <string name="photo_caption_hint">Подпись…</string>
     <string name="photo_cost_shrunk">Обычное качество — %1$s. Оригинал — удержите «Отправить».</string>

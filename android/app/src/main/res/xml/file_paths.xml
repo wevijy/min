@@ -8,6 +8,8 @@
 -->
 <paths>
     <cache-path name="backups" path="backups/" />
+    <!-- TASK-928: the contact card as a file (`CardFile`). -->
+    <cache-path name="cards" path="cards/" />
     <!-- PROD-OBS-CRASH: sharing the diagnostic crash log from "About". -->
     <files-path name="logs" path="logs/" />
 </paths>

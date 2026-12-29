@@ -50,6 +50,21 @@ class PhraseCheckFlag(private val prefs: SharedPreferences) {
     }
 }
 
+/**
+ * TASK-925: whether a backup file was ever saved or sent from this phone. The
+ * phrase alone returns nothing, so Settings reminds of the file once the
+ * phrase is checked.
+ */
+class BackupMadeFlag(private val prefs: SharedPreferences) {
+    var made: Boolean
+        get() = prefs.getBoolean(KEY, false)
+        set(value) = prefs.edit().putBoolean(KEY, value).apply()
+
+    private companion object {
+        const val KEY = "backup_made"
+    }
+}
+
 /** How many words of the phrase the check asks for (decision of the decided 2026-11-02). */
 internal const val PHRASE_CHECK_WORDS = 3
 

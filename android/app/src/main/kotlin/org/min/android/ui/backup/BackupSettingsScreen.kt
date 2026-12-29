@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.backup
 
-import androidx.compose.ui.semantics.Role
-import org.min.android.ui.components.MinTextField
-import androidx.compose.foundation.selection.toggleable
-import org.min.android.ui.components.FieldError
 import android.content.ContentResolver
-import org.min.android.ui.theme.MinSpacing
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -17,25 +12,19 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
-import org.min.android.ui.theme.MinShapes
-import org.min.android.ui.components.SecretField
-import org.min.android.ui.components.Trailing
-import org.min.android.ui.components.SettingsRow
-import org.min.android.ui.components.SettingsGroup
-import org.min.android.ui.components.MinIcons
-import androidx.compose.ui.draw.clip
-import androidx.compose.material3.Icon
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -49,10 +38,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -67,28 +58,38 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
-import org.min.android.di.AppContainer
 import org.min.android.R
+import org.min.android.di.AppContainer
 import org.min.android.recovery.BackupPasswordPolicy
 import org.min.android.recovery.BackupRestore
 import org.min.android.recovery.RecoverySession
-import org.min.android.ui.recovery.RecoveryStep
-import org.min.android.ui.recovery.saveAccountPassword
 import org.min.android.security.AppLockVault
 import org.min.android.security.IdentityDek
 import org.min.android.security.sealedContactPrefs
 import org.min.android.service.newerAppNotice
 import org.min.android.store.AccountSettings
 import org.min.android.store.CONTACTS_SNAPSHOT_KEY
-import org.min.android.store.SETTINGS_SNAPSHOT_KEY
 import org.min.android.store.ContactStore
+import org.min.android.store.SETTINGS_SNAPSHOT_KEY
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.FieldError
 import org.min.android.ui.components.MinDialog
+import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.MinTextField
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.components.SecretField
+import org.min.android.ui.components.SettingsGroup
+import org.min.android.ui.components.SettingsRow
+import org.min.android.ui.components.Trailing
+import org.min.android.ui.onboarding.BackupMadeFlag
+import org.min.android.ui.recovery.RecoveryStep
+import org.min.android.ui.recovery.saveAccountPassword
 import org.min.android.ui.settings.Setting
 import org.min.android.ui.settings.settingTag
 import org.min.android.ui.takeWithoutSplitting
+import org.min.android.ui.theme.MinShapes
+import org.min.android.ui.theme.MinSpacing
 import org.min.android.ui.theme.minColors
 import timber.log.Timber
 
@@ -274,6 +275,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             }
             busy = false
             written.onSuccess { verdict ->
+                if (verdict is BackupSaveVerdict.Saved) BackupMadeFlag(app.prefs).made = true
                 note = when (verdict) {
                     is BackupSaveVerdict.Saved -> BackupNote(
                         resources.getString(R.string.backup_saved_size, Formatter.formatShortFileSize(ctx, verdict.bytes)),
@@ -349,7 +351,10 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 writeBackup(fd, passphrase)
             }
             busy = false
-            result.onSuccess { shareViaProvider(file) }
+            result.onSuccess {
+                BackupMadeFlag(app.prefs).made = true
+                shareViaProvider(file)
+            }
                 .onFailure {
                     file.delete()
                     note = BackupNote(resources.getString(newerAppNotice(it, R.string.backup_export_fail)), failed = true)

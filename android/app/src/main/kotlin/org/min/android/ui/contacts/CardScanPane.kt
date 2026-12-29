@@ -90,13 +90,14 @@ internal fun CardScanPane(
     onClearLink: () -> Unit,
     onConfirmLink: () -> Unit,
     onWriteLink: () -> Unit,
+    onPickFile: () -> Unit,
     onTap: () -> Unit,
 ) {
     val linked = link is CardLink.Reading || link is CardLink.Confirm || link is CardLink.Added
     val camera = when {
         linked -> null
         link is CardLink.Refused && notice == link.reason -> null
-        notice is NfcNotice.LinkReady || notice is NfcNotice.PublicRevokeFailed -> null
+        notice is NfcNotice.LinkReady || notice is NfcNotice.FileReady || notice is NfcNotice.PublicRevokeFailed -> null
         notice is NfcNotice.LinkPeeked -> null
         notice is NfcNotice.Added && notice.source != CardSource.CAMERA -> null
         else -> notice
@@ -110,6 +111,12 @@ internal fun CardScanPane(
         CameraState(scan, camera, added, onWrite, onAnother)
     }
     LinkField(link, onPaste, onClearLink)
+    CardButton(
+        MinIcons.File,
+        stringResource(R.string.card_file_pick),
+        onPickFile,
+        Modifier.fillMaxWidth().placeTag(ChatsPlace.CARD_FILE_PICK),
+    )
     CardButton(MinIcons.Tap, stringResource(R.string.card_tap), onTap, Modifier.fillMaxWidth().placeTag(ChatsPlace.CARD_SCAN_TAP))
 }
 
@@ -379,6 +386,7 @@ private fun CardScanPaneProgressPreview() {
                 onClearLink = {},
                 onConfirmLink = {},
                 onWriteLink = {},
+                onPickFile = {},
                 onTap = {},
             )
         }
@@ -401,6 +409,7 @@ private fun CardScanPaneDonePreview() {
                 onClearLink = {},
                 onConfirmLink = {},
                 onWriteLink = {},
+                onPickFile = {},
                 onTap = {},
             )
         }
@@ -423,6 +432,7 @@ private fun CardScanPaneLinkPreview() {
                 onClearLink = {},
                 onConfirmLink = {},
                 onWriteLink = {},
+                onPickFile = {},
                 onTap = {},
             )
         }
@@ -445,6 +455,7 @@ private fun CardScanPaneBadLinkPreview() {
                 onClearLink = {},
                 onConfirmLink = {},
                 onWriteLink = {},
+                onPickFile = {},
                 onTap = {},
             )
         }

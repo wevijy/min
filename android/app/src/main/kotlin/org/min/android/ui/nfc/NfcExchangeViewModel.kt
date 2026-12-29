@@ -10,6 +10,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,16 +20,8 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.min.android.R
-import org.min.android.service.needsNewerApp
-import org.min.android.store.ContactStore
-import org.min.android.qr.IntroQr
-import org.min.android.qr.IntroQrAssembler
-import org.min.android.qr.IntroQrScanLog
-import org.min.android.ui.components.QR_FRAME_INTERVAL_MS
-import org.min.android.uri.IntroUri
 import org.min.android.MinApp
-import org.min.android.security.sealedContactPrefs
+import org.min.android.R
 import org.min.android.nfc.MinCardHolder
 import org.min.android.nfc.MinCardReader
 import org.min.android.nfc.MinNfc
@@ -36,6 +29,15 @@ import org.min.android.nfc.NfcReadOutcome
 import org.min.android.nfc.NfcState
 import org.min.android.nfc.NfcStep
 import org.min.android.nfc.SessionEnd
+import org.min.android.qr.IntroQr
+import org.min.android.qr.IntroQrAssembler
+import org.min.android.qr.IntroQrScanLog
+import org.min.android.security.sealedContactPrefs
+import org.min.android.service.needsNewerApp
+import org.min.android.store.ContactStore
+import org.min.android.ui.components.QR_FRAME_INTERVAL_MS
+import org.min.android.uri.CardFile
+import org.min.android.uri.IntroUri
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.IntroQrFountain
@@ -128,6 +130,9 @@ sealed interface NfcNotice {
      * outcomes.
      */
     class LinkReady(val link: String, val public: Boolean = false) : NfcNotice
+
+    /** TASK-928: our card is written to [file]; what remains is to hand it to an app the person picks. */
+    class FileReady(val file: File) : NfcNotice
 }
 
 data class NfcExchangeUi(
@@ -394,6 +399,40 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
             val card = ownCard() ?: return@launch
             _state.value = _state.value.copy(notice = NfcNotice.LinkReady(IntroUri.build(card)))
         }
+    }
+
+    /** TASK-928: the same one-time card as [exportLink], as a file to send. */
+    fun exportFile() {
+        viewModelScope.launch { ownCard()?.let { writeFile(it) } }
+    }
+
+    /** TASK-928: the public link that is out already, as a file. */
+    fun exportPublicFile() {
+        val app = getApplication<MinApp>()
+        val identity = app.activeIdentity ?: return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { app.nodeRepository.publicCardExport(identity, identity) }
+            }.onSuccess { writeFile(it) }.onFailure { e ->
+                Timber.w(e, "public card could not be assembled")
+                _state.update {
+                    it.copy(notice = NfcNotice.ExportFailed(e.message ?: "export", newer = needsNewerApp(e)))
+                }
+            }
+        }
+    }
+
+    private suspend fun writeFile(card: ByteArray) {
+        val app = getApplication<MinApp>()
+        val owner = app.activeIdentity.orEmpty()
+        val written = withContext(Dispatchers.IO) {
+            runCatching { CardFile.write(app.cacheDir, owner, IntroUri.build(card)) }
+        }
+        val notice = written.fold({ NfcNotice.FileReady(it) }, { e ->
+            Timber.w(e, "card file not written")
+            NfcNotice.ExportFailed(e.message ?: "file")
+        })
+        _state.update { it.copy(notice = notice) }
     }
 
     /**

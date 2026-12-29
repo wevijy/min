@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -54,12 +55,12 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.SettingsGroup
 import org.min.android.ui.components.SettingsRow
 import org.min.android.ui.components.Trailing
+import org.min.android.ui.onboarding.BackupMadeFlag
 import org.min.android.ui.onboarding.PhraseCheckFlag
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.MinSpacing
 import org.min.android.ui.theme.minColors
 import timber.log.Timber
-import androidx.compose.ui.platform.LocalDensity
 
 /**
  * TASK-674 (0.1/0.2), TASK-764: the Settings tab as it was before TASK-720
@@ -80,6 +81,8 @@ fun SettingsScreen(
     /** TASK-561/674: the reminder card's "Check" — the recovery phrase's screen. */
     onCheckPhrase: () -> Unit,
     onOpenAbout: () -> Unit,
+    /** TASK-925: the card "Save a backup" — the backup screen. */
+    onOpenBackup: () -> Unit = {},
     onOpenNotifications: () -> Unit = {},
     /** TASK-726: the magnifier in the title row opens the search in Settings. */
     onOpenSearch: () -> Unit = {},
@@ -111,6 +114,7 @@ fun SettingsScreen(
                 NotificationsOffCard(blocked = true)
             } else {
                 PhraseCheckCard(pending = states.phrasePending, onOpen = onCheckPhrase)
+                BackupCard(due = !states.phrasePending && !states.backupMade, onOpen = onOpenBackup)
             }
             SettingsGroup {
                 SectionRow(
@@ -188,13 +192,14 @@ internal const val SETTINGS_SEARCH_BUTTON_TAG = "settings_search_button"
  * is checked on the screen the card opens, notifications are turned on in
  * the system's settings.
  */
-private class HubStates(val phrasePending: Boolean, val notificationsBlocked: Boolean)
+private class HubStates(val phrasePending: Boolean, val backupMade: Boolean, val notificationsBlocked: Boolean)
 
 @Composable
 private fun rememberHubStates(): HubStates {
     val ctx = LocalContext.current
     val flag = remember { PhraseCheckFlag(MinApp.from(ctx).prefs) }
-    fun read() = HubStates(flag.pending, MinNotifications.messagesBlocked(ctx))
+    val backup = remember { BackupMadeFlag(MinApp.from(ctx).prefs) }
+    fun read() = HubStates(flag.pending, backup.made, MinNotifications.messagesBlocked(ctx))
     var states by remember { mutableStateOf(read()) }
     LifecycleResumeEffect(Unit) {
         states = read()
@@ -276,6 +281,21 @@ internal fun PhraseCheckCard(pending: Boolean, onOpen: () -> Unit) {
             title = stringResource(R.string.phrase_check_reminder),
             body = stringResource(R.string.phrase_check_reminder_sub),
             action = stringResource(R.string.phrase_check_action),
+            onAction = onOpen,
+        )
+    }
+}
+
+/** TASK-925: no backup was made yet; with the phrase alone the account does not come back. */
+@Composable
+internal fun BackupCard(due: Boolean, onOpen: () -> Unit) {
+    if (!due) return
+    Box(modifier = Modifier.settingTag(Setting.BACKUP_CARD)) {
+        AttentionCard(
+            icon = MinIcons.Archive,
+            title = stringResource(R.string.backup_card_title),
+            body = stringResource(R.string.backup_card_sub),
+            action = stringResource(R.string.backup_make),
             onAction = onOpen,
         )
     }
