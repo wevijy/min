@@ -39,7 +39,9 @@ RFC 2119.
 
 | Term | Meaning |
 |---|---|
-| Envelope | An opaque propagation envelope: `0xC0 ‖ version ‖ dest_hash ‖ eph_pub ‖ opaque tail [‖ stamp]`. The PN reads only the outer header. |
+| Envelope | An opaque propagation envelope: `0xC0 ‖ version ‖ dest_hash ‖ eph_pub ‖ opaque tail [‖ delete commitment] [‖ stamp]`. The PN reads only the outer layer. |
+| Mailbox | An address two people compute from the secret of their pair, a new one each day. Mail filed under it names neither of them. |
+| Delete commitment | 16 bytes in a mailbox envelope: derived one-way from the key that deletes the envelope, which only its sender and its recipient know. |
 | Transient id (`tid`) | The first 16 bytes of SHA-256 over the envelope bytes (section 4.1). |
 | Queue | The table `propagation_queue`: envelopes held for recipients. |
 | Seen table | The table `propagation_seen`: transient ids of envelopes that left the queue by delivery proof or by age. |
@@ -63,15 +65,24 @@ All multi-byte integers are big-endian.
 | Field | Size | Meaning |
 |---|---|---|
 | prefix | 1 | `0xC0` (`PROPAGATION_ENVELOPE_PREFIX`) |
-| version | 1 | `3` = PQ envelope without stamp; `4` = same body with a trailing stamp. Values `1` and `2` are retired and MUST be rejected. |
-| dest_hash | 24 | Recipient address; the only routing input the PN uses. |
+| version | 1 | See the table below. |
+| dest_hash | 24 | The address the envelope is filed under: the recipient's own, or a mailbox. The only routing input the PN uses. |
 | eph_pub | 32 | Sender's ephemeral X25519 key (opaque to the PN). |
 | tail | variable | Opaque ciphertext. |
-| stamp | 32 | Version 4 only: proof of work over all preceding bytes (section 7). |
+| delete commitment | 16 | Versions 7 and 8 only (`MAILBOX_DELETE_COMMIT_LEN`). |
+| stamp | 32 | Versions 4 and 8 only: proof of work over all preceding bytes (section 7). |
 
-The minimum length is 58 bytes (`PROPAGATION_ENVELOPE_HEADER_LEN`), and 90 for
-version 4. A shorter buffer, a different prefix or an unknown version MUST be
-rejected as `InvalidData`.
+| Version | Filed under | Stamp | Minimum length |
+|---|---|---|---|
+| `3` | the recipient's address | no | 58 |
+| `4` | the recipient's address | yes | 90 |
+| `7` | a mailbox of the pair | no | 74 |
+| `8` | a mailbox of the pair | yes | 106 |
+
+58 bytes is the fixed part before the tail
+(`PROPAGATION_ENVELOPE_HEADER_LEN`). Versions `1`, `2`, `5` and `6` are retired
+and MUST be rejected. A shorter buffer, a different prefix or an unknown
+version MUST be rejected as `InvalidData`.
 
 ### 3.2 Upload verdict (PN to uploader)
 
@@ -131,7 +142,7 @@ Response:
 | want_mask | 2 | Present **only** if status is Ok. Bit `i` (from the least-significant bit) set means "send me the `i`-th id". |
 
 The status codes are shared with the client `/get` protocol
-(`propagation_sync::SyncStatus`) and use the LXMF peer error numbers.
+(`propagation::sync::SyncStatus`) and use the LXMF peer error numbers.
 
 Decoders MUST reject:
 
@@ -154,14 +165,16 @@ The mask width is 16 bits (`OFFER_MASK_BITS`). A compile-time assertion keeps
 | 1 | 1 | flags | bit 0 = propagation enabled; other bits ignored on decode, zero on encode |
 | 2 | 8 | timebase | Node clock, Unix seconds |
 | 10 | 4 | stamp_cost | Envelope stamp cost this PN requires |
-| 14 | 2 | name_len | Length of the name in bytes |
-| 16 | name_len | name | UTF-8 node name (decoded lossily) |
+| 14 | 8 | max_file_bytes | The largest file this PN holds for others; `0` = it holds none |
+| 22 | 2 | name_len | Length of the name in bytes |
+| 24 | name_len | name | UTF-8 node name (decoded lossily) |
+| 24 + name_len | 8 | admission mark | Optional (`ADMISSION_MARK_LEN`): changes when the node's admission rules change, so that a client it turned away knows to try again |
 
-The fixed part is 16 bytes (`PN_MIN_LEN`). A decoder MUST return "not a PN
-card" if the buffer is shorter than 16 bytes, if the tag is not `0x03`, or if
-the total length is not exactly `16 + name_len`. The encoder truncates the
-name to 128 bytes on a UTF-8 boundary (`MAX_NODE_NAME_BYTES`). The decoder
-does not enforce that cap.
+The fixed part is 24 bytes (`PN_MIN_LEN`). A decoder MUST return "not a PN
+card" if the buffer is shorter than 24 bytes, if the tag is not `0x03`, or if
+it is shorter than `24 + name_len`. Bytes after the name that the decoder does
+not know are skipped. The encoder truncates the name to 128 bytes on a UTF-8
+boundary (`MAX_NODE_NAME_BYTES`). The decoder does not enforce that cap.
 
 The card carries nothing about peering: no peer list, no peering key, no
 peering cost. A test keeps the card independent of the configured peer list.
@@ -182,8 +195,8 @@ table and `/offer` work without any node trusting an id supplied by another
 node.
 
 The stamp and the version byte are part of the hashed bytes. The same message
-uploaded once unstamped (version 3) and once stamped (version 4) therefore
-has two different ids.
+uploaded once without a stamp and once with one therefore has two different
+ids.
 
 `TRANSIENT_ID_LEN` is 16. Older stores held 32-byte ids. A store migration
 truncates them to their 16-byte prefix (which equals the new id) and deletes
@@ -194,19 +207,27 @@ the width that migration writes. Readers skip rows of a foreign width.
 
 Each row holds: `transient_id` (primary key), `dest_hash`, the payload,
 `received_at_ms` (local wall clock at first store), `msg_size` (plaintext
-length), an optional stamp value, and `ingest_seq`. The payload is sealed at
+length), an optional stamp value, `ingest_seq`, whether `dest_hash` is a
+mailbox, and for a mailbox row its delete commitment. The payload is sealed at
 rest under the device data key with the domain label `min-store-prop-v1`.
 
 - **Lifetime.** A row older than `PROP_TTL_MS` (30 days), counted from
   `received_at_ms`, is removed by the periodic GC. The GC records its
   transient id in the seen table in the same transaction.
-- **Delivery.** When the recipient's Resource proof for a delivered envelope
-  arrives, the row is deleted and its id recorded in the seen table in one
-  transaction (delete-on-proof). Only a row that existed is recorded.
+- **Delivery, addressed row.** When the recipient's Resource proof for a
+  delivered envelope arrives, the row is deleted and its id recorded in the
+  seen table in one transaction (delete-on-proof). Only a row that existed is
+  recorded.
+- **Delivery, mailbox row.** Whoever names a mailbox address is handed its
+  mail, so a download proves nothing and deletes nothing. The row is deleted
+  only when the node is shown the key behind its delete commitment. That key is
+  derived from the secret the envelope is sealed with, so only its sender and
+  its recipient know it. The id is recorded in the seen table in the same
+  transaction.
 - **Eviction.** After each store, the queue is trimmed to fit the per-recipient
   cap (`max_queue_bytes_per_dest`, default 4 MiB) and then the total cap
   (`max_queue_bytes`, default 64 MiB). A cap `≤ 0` disables that trim. The
-  victim is the row with the largest weight `max(age / 1 day, 1) × size`;
+  victim is the row with the largest weight `max(age / 4 days, 1) × size`;
   ties are broken by transient id. Eviction does **not** write the seen table.
   An evicted envelope may therefore be accepted again later.
 
@@ -228,8 +249,8 @@ Why not the alternatives:
 ### 4.4 Seen table
 
 Two columns: `transient_id` (primary key) and `seen_at_ms`. It deliberately
-records no recipient, uploader or peer. It is written only on delete-on-proof
-and on TTL GC. It is not written on receipt or on eviction. Entries older than
+records no recipient, uploader or peer. It is written only when a delivered row
+is deleted and on TTL GC. It is not written on receipt or on eviction. Entries older than
 `SEEN_TTL_MS` are removed by the same periodic GC.
 
 `SEEN_TTL_MS = 2 × PROP_TTL_MS` (60 days), enforced by a compile-time
@@ -258,7 +279,10 @@ cheap-before-expensive, and the first step that decides ends the procedure.
 1. Parse the outer header. On failure: `InvalidData`.
 2. Admission. If the uploader is not admitted: `NotAdmitted`. Under
    `AllowList` admission, an uploader with no verified identity is never
-   admitted. Under `Open` admission, everyone is.
+   admitted. Under `Open` admission, everyone is. A client uploads with a
+   stamp under a throwaway identity unless its `upload_auth` setting is
+   `identify`, so a node with an `AllowList` serves only clients set to
+   identify themselves.
 3. `tid` already in the queue: `Duplicate`. If the lookup errors, continue
    (the insert below still deduplicates).
 4. `tid` in the seen table: `Duplicate`. If the lookup errors: **node fault**,
@@ -269,7 +293,7 @@ cheap-before-expensive, and the first step that decides ends the procedure.
    1. spend one unit from the global stamp-work bucket; if it is empty:
       `Throttled`;
    2. validate the stamp at this node's `stamp_cost`; if it fails:
-      `InvalidStamp`. An unstamped (version 3) envelope fails here.
+      `InvalidStamp`. An envelope without a stamp fails here.
 6. Store. On error: node fault.
 7. Evict to fit (section 4.2).
 8. Check the row again. Absent (evicted at once): `QueueFull`. Lookup error:
@@ -300,8 +324,7 @@ the PQ peer session, or pay the stamp like anyone else.
 - Backoff: after `n` consecutive failures the next attempt waits
   `min(n × 12 min, 1 h)` (`PEER_SYNC_BACKOFF_STEP_MS`,
   `PEER_SYNC_BACKOFF_MAX_MS`). A reachable session resets `n`. `Throttled`
-  sets a fixed pause (`PEER_SYNC_THROTTLE_PAUSE_MS`, 180 s) and leaves `n`
-  unchanged.
+  resets it too and sets a fixed pause (`PEER_SYNC_THROTTLE_PAUSE_MS`, 180 s).
 
 ### 5.3 PQ channel to a peer (PROP-PEER-PQ-CHANNEL)
 
@@ -448,7 +471,7 @@ contact profile.
 
 | Input | Rule | On failure |
 |---|---|---|
-| Envelope | prefix `0xC0`, version 3 or 4, length ≥ 58 (≥ 90 for v4) | `InvalidData`, not stored |
+| Envelope | prefix `0xC0`, version 3, 4, 7 or 8, at least the minimum length of that version (section 3.1) | `InvalidData`, not stored |
 | Envelope | uploader admitted | `NotAdmitted` |
 | Envelope | valid stamp at node cost when payment required | `InvalidStamp` (or `Throttled` if the work budget is empty) |
 | Envelope | seen-table lookup succeeds | node fault: silence, not stored (fail-closed) |
@@ -457,11 +480,11 @@ contact profile.
 | `/offer` request | version, `count ≤ 16`, exact length | `InvalidData` |
 | `/offer` response | version, known status, no mask on refusal, exact length, no bit ≥ count | round ends, peer marked unreachable |
 | Peer session | PQ-upgraded peer leg; peer address matches the verified identity | body held (opening) or dropped (failed); never sent in the clear |
-| PN card | tag `0x03`, length ≥ 16, length = 16 + `name_len` | treated as "not a PN card" |
+| PN card | tag `0x03`, length ≥ 24, length ≥ 24 + `name_len` | treated as "not a PN card" |
 
 ## 7. Stamps (PKT-F10b), as they gate storage
 
-A version-4 envelope ends in a 32-byte stamp (`ENVELOPE_STAMP_LEN`). The work
+An envelope of version 4 or 8 ends in a 32-byte stamp (`ENVELOPE_STAMP_LEN`). The work
 material is `SHA-256(envelope without the trailing 32 bytes)`. The workblock
 is the concatenation of 1000 HKDF-SHA256 outputs of 256 bytes each
 (`PN_ROUNDS`), each with salt `SHA-256(material ‖ msgpack(n))`. A stamp is
@@ -479,7 +502,8 @@ against about `2^c` attempts for the sender.
 |---|---|
 | The PN stores envelopes it cannot read. | It parses only the outer header, and the payload is additionally sealed at rest under the device key. |
 | Dedup ids cannot be forged across nodes. | `tid` is recomputed by each node from the bytes it holds. No node accepts an id from another. |
-| A delivered envelope is not delivered twice while its id is remembered. | Delete-on-proof and GC write the seen table atomically with the delete. A seen-lookup error refuses the ingest instead of accepting it. |
+| A delivered envelope is not delivered twice while its id is remembered. | Deletion after delivery and GC write the seen table atomically with the delete. A seen-lookup error refuses the ingest instead of accepting it. |
+| A stranger who learns a mailbox address cannot empty the mailbox. | A mailbox row is deleted only by the key behind its delete commitment. |
 | The seen table outlives circulating copies. | Retention is twice the queue lifetime, because age restarts at each hop. |
 | `/offer` is not a membership oracle for outsiders. | Only a peer proven by the PQ upgrade transcript gets a mask, and refusals carry none. |
 | PN-to-PN bodies are never sent over a classical-only Link. | The channel is fail-closed: bodies are held while opening and dropped on failure. |
@@ -500,12 +524,12 @@ and [measure_prop_offer_wire_2026-09-21.txt](../measure_prop_offer_wire_2026-09-
 | Constant | Value |
 |---|---|
 | Envelope prefix | `0xC0` |
-| Envelope header minimum | 58 bytes (+32 for a stamp) |
+| Envelope header minimum | 58 bytes (+16 for a delete commitment, +32 for a stamp) |
 | Transient id | 16 bytes |
 | Verdict context / length / version | `0x12` / 2 / `0x01` |
 | Queue TTL | 30 days |
 | Seen TTL | 60 days (2 × queue TTL) |
-| Eviction age unit | 1 day (86 400 000 ms) |
+| Eviction age unit | 4 days (345 600 000 ms) |
 | Default queue caps | 64 MiB total, 4 MiB per recipient |
 | Default stamp cost | 10 |
 | Stamp workblock | 1000 rounds × 256 bytes |
@@ -520,15 +544,15 @@ and [measure_prop_offer_wire_2026-09-21.txt](../measure_prop_offer_wire_2026-09-
 | Backoff | 12 min per failure, capped at 1 h |
 | Origin memory | 1024 entries |
 | Peer send attempts | 3 |
-| PN card tag / fixed length / max name | `0x03` / 16 / 128 bytes |
+| PN card tag / fixed length / max name | `0x03` / 24 / 128 bytes |
 
 ## 10. Known limitations and not implemented
 
 - No auto-peering, no peering key or peering cost, no peer limit, and no
   dropping of a peer after long unreachability. Peers are static.
-- The PN card carries no per-transfer or per-sync size limits, and no stamp
-  cost flexibility. A card's `stamp_cost` is not stored per peer. Side A
-  does not adapt to B's price.
+- The PN card carries no per-sync size limit and no stamp cost flexibility. A
+  card's `stamp_cost` is not stored per peer. Side A does not adapt to B's
+  price.
 - No "haves" phase: side B never tells A what it holds beyond the answer to
   an offer.
 - An `/offer` response is always a single packet. There is no promotion of a
@@ -540,25 +564,24 @@ and [measure_prop_offer_wire_2026-09-21.txt](../measure_prop_offer_wire_2026-09-
   from a peer and be stored again.
 - A verdict is tied to a Link, not to an id. One envelope in flight per Link
   is a requirement on the uploader.
-- The fallback in the Resource send path that rebuilds a missing
-  per-Link Resource context is not exercised by any test known to this
-  document: `UNCONFIRMED`.
+- No test exercises the fallback in the Resource send path that rebuilds a
+  missing per-Link Resource context.
 
 ## 11. Code map
 
 | Concern | Location |
 |---|---|
-| Envelope outer parse, prefix, versions, stamp length | `min_crypto::propagation::{parse_envelope_outer, PROPAGATION_ENVELOPE_PREFIX, PROPAGATION_ENVELOPE_VER_PQ, PROPAGATION_ENVELOPE_VER_PQ_STAMPED, ENVELOPE_STAMP_LEN, PROPAGATION_ENVELOPE_HEADER_LEN}` |
+| Envelope outer parse, prefix, versions, stamp length | `min_crypto::propagation::{parse_envelope_outer, PROPAGATION_ENVELOPE_PREFIX, PROPAGATION_ENVELOPE_VER_PQ, PROPAGATION_ENVELOPE_VER_PQ_STAMPED, PROPAGATION_ENVELOPE_VER_MAILBOX, PROPAGATION_ENVELOPE_VER_MAILBOX_STAMPED, MAILBOX_DELETE_COMMIT_LEN, ENVELOPE_STAMP_LEN, PROPAGATION_ENVELOPE_HEADER_LEN}` |
 | Transient id, TTLs, ingest, verdict codec | `min_node::propagation::{transient_id_of, PROP_TTL_MS, SEEN_TTL_MS, ingest_propagation_envelope, IngestOutcome, IngestPolicy, UploadReject, UploadVerdict, decode_upload_verdict, PROPAGATION_VERDICT_CONTEXT}` |
 | Admission, stamp exemption, rule for classic peer cores | `min_node::propagation::PropagationGate::for_link_uploader` |
 | Throttle, stamp-work budget | `min_node::propagation::{PropagationThrottle, StampWorkBudget, STAMP_WORK_CHECKS_PER_SEC, STAMP_WORK_BURST_SECS}` |
 | Stamp work | `min_node::stamp::{validate_envelope_stamp, envelope_stamp_material, stamp_workblock, stamp_valid, PN_ROUNDS, STAMP_SIZE}` |
-| Queue, seen, sequence, cursor, eviction | `min_store` (`propagation_store`, `propagation_page_after`, `propagation_peer_cursor`, `propagation_peer_cursor_advance`, `propagation_delete`, `propagation_seen_contains`, `propagation_gc`, `propagation_seen_gc`, `propagation_evict_to_fit`); schema in `crates/min-store/src/migrations/` (propagation queue, transient-id cutover, seen, peer cursor) |
-| Status codes and id width shared with `/get` | `min_node::propagation_sync::{SyncStatus, TRANSIENT_ID_LEN}` |
-| `/offer` codec, mask, gate | `min_node::prop_offer::{OFFER_PATH, MAX_OFFER_IDS, OFFER_MASK_BITS, OfferRequest, OfferResponse, want_mask, authorize_offer, offer_path_hash}` |
+| Queue, seen, sequence, cursor, eviction | `min_store` (`propagation_store`, `propagation_page_after`, `propagation_peer_cursor`, `propagation_peer_cursor_advance`, `propagation_delete_delivered`, `propagation_delete_mailbox`, `propagation_seen_contains`, `propagation_gc`, `propagation_seen_gc`, `propagation_evict_to_fit`); schema in `crates/min-store/src/migrations/` (propagation queue, transient-id cutover, seen, peer cursor) |
+| Status codes and id width shared with `/get` | `min_node::propagation::sync::{SyncStatus, TRANSIENT_ID_LEN}` |
+| `/offer` codec, mask, gate | `min_node::propagation::offer::{OFFER_PATH, MAX_OFFER_IDS, OFFER_MASK_BITS, OfferRequest, OfferResponse, want_mask, authorize_offer, offer_path_hash}` |
 | Side A state, pages, echoes, origins, timing | `min_node::peer_sync::{tick_interval_ms, trim_echoes, PeerOrigins, PEER_SYNC_TICK_BASE_MS, PEER_SYNC_TICK_JITTER_MS, PEER_SYNC_PAGE_ROWS, PEER_SYNC_*_DEADLINE_MS, PEER_SYNC_THROTTLE_PAUSE_MS, PEER_ORIGIN_MEMORY}` |
 | Side A driver and side B `/offer` serving (node loop) | `crates/min-node/src/node/peer_sync.rs`, `crates/min-node/src/node/prop_offer.rs` |
-| Peer table, admission, backoff | `min_node::prop_peer::{PeerTable, PropPeer, PeerAdmission, propagation_dest_of, backoff_ms, PEER_SYNC_BACKOFF_STEP_MS, PEER_SYNC_BACKOFF_MAX_MS}` |
+| Peer table, admission, backoff | `min_node::propagation::peer::{PeerTable, PropPeer, PeerAdmission, propagation_dest_of, backoff_ms, PEER_SYNC_BACKOFF_STEP_MS, PEER_SYNC_BACKOFF_MAX_MS}` |
 | Peer PQ channel | `min_node::peer_channel` and `crates/min-node/src/node/peer_channel.rs` |
 | PN card | `min_node::pn_announce::{encode, decode, PN_APP_DATA_TAG}` |
 | Client discovery event | `NodeEvent::PropagationNodeAnnounced` in `crates/min-node/src/events.rs` |
