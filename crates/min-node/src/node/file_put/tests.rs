@@ -11,11 +11,13 @@ use zeroize::Zeroizing;
 use super::*;
 use crate::events::FileUploadStatus;
 use crate::node::tests::queue_rebuild_refuses_multi_file::minimal_state;
+use crate::node::tests::secure_body_ack_tests::SilentTransport;
 
 const ME: [u8; ADDRESS_LEN] = [0x0A; ADDRESS_LEN];
 const BOB: [u8; ADDRESS_LEN] = [0xB0; ADDRESS_LEN];
 const CAROL: [u8; ADDRESS_LEN] = [0xCA; ADDRESS_LEN];
 const ID: FileId = [0xF1; FILE_ID_LEN];
+const KEY: [u8; FILE_KEY_LEN] = [1; FILE_KEY_LEN];
 const SIZE: u64 = 3_000_000;
 const MIB: u64 = 1 << 20;
 
@@ -55,7 +57,7 @@ impl Scene {
         };
         let file = SealedFile {
             file_id: ID,
-            file_key: Zeroizing::new([1; FILE_KEY_LEN]),
+            file_key: Zeroizing::new(KEY),
             size: SIZE,
             chunk_len: FILE_CHUNK_LEN,
             content_hash: [2; 32],
@@ -75,14 +77,10 @@ impl Scene {
     }
 
     fn holder(&mut self, recipient: [u8; ADDRESS_LEN]) -> Option<[u8; ADDRESS_LEN]> {
-        holder_for(
-            &ID,
-            &recipient,
-            SIZE,
-            &self.cfg,
-            Clock::default(),
-            &self.state,
-        )
+        let file =
+            min_lxmf::FileRef::new(ID, KEY, [2; 32], SIZE, "f.bin", "application/octet-stream")
+                .unwrap();
+        holder_for(&file, &recipient, &self.cfg, Clock::default(), &self.state)
     }
 
     fn upload_state(&self) -> Option<UploadState> {
@@ -136,7 +134,15 @@ fn the_holder_is_the_node_whose_card_takes_the_file() {
     let mut s = Scene::new(Some(4 * MIB));
     assert_eq!(s.holder(BOB), Some(s.node));
     assert_eq!(s.upload_state(), Some(UploadState::Waiting));
+    // TASK-935: what the node will be shown opens the file's own pull key.
+    let claim = |s: &Scene| s.state.store.file_upload(&ID).unwrap().unwrap().claim;
+    let named = claim(&s).expect("the claim has its keys");
+    assert_eq!(
+        named.pull_commit,
+        file_hold::pull_commit(&file_hold::pull_key(&KEY, &ID))
+    );
     assert_eq!(s.holder(BOB), Some(s.node), "the same one again");
+    assert!(claim(&s) == Some(named), "under the same keys");
     assert_eq!(s.holder(CAROL), None, "held for Bob only");
 
     for (max, why) in [
@@ -235,4 +241,51 @@ fn cancelling_ends_the_upload_in_flight() {
             FileUploadStatus::Cancelled
         ]
     );
+}
+
+/// Run the stamp jobs to their end, as the loop's stamp arm does; how many.
+async fn finish_stamps(s: &mut Scene, my_dest: &Destination) -> u32 {
+    let mut worked = 0;
+    while let Some(done) = s.state.propagation.stamps.next().await {
+        worked += 1;
+        crate::node::stamp_work::on_stamp_done(
+            done,
+            Clock::default(),
+            my_dest,
+            &SilentTransport,
+            &s.sink,
+            &mut s.state,
+        )
+        .await;
+    }
+    worked
+}
+
+/// TASK-935: a price that comes twice (an answer repeated on its way) is
+/// worked once and refuses nothing; the stamp waits for the next Link when
+/// this one is gone. A price over the ceiling is not worked at all.
+#[tokio::test]
+async fn a_price_named_twice_is_worked_once() {
+    let mut s = Scene::new(Some(4 * MIB));
+    s.holder(BOB).unwrap();
+    start(ID, Clock::default(), &s.sink, &mut s.state);
+    let over = crate::config::MAX_ACCEPTED_STAMP_COST + 1;
+    assert!(!pay(ID, over, 7, &mut s.state), "over the ceiling");
+    assert!(s.state.propagation.stamps.is_idle());
+
+    assert!(pay(ID, 1, 7, &mut s.state));
+    assert!(pay(ID, 1, 7, &mut s.state), "the same price again");
+    let me = PrivateIdentity::generate();
+    let my_dest =
+        min_identity::Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+    assert_eq!(finish_stamps(&mut s, &my_dest).await, 1);
+    assert_eq!(s.state.file_uploads.stamp_of(&ID).map(|p| p.epoch), Some(7));
+    assert_eq!(s.upload_state(), Some(UploadState::Pending));
+
+    // The user stops the upload while the next stamp is worked: it is
+    // dropped with the upload.
+    assert!(pay(ID, 1, 8, &mut s.state));
+    cancel(ID, Clock::default(), &s.sink, &mut s.state);
+    assert_eq!(finish_stamps(&mut s, &my_dest).await, 1);
+    assert_eq!(s.state.file_uploads.stamp_of(&ID), None);
 }

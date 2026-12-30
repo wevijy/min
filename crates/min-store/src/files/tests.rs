@@ -12,6 +12,10 @@ use crate::outbox::{OutboxInsertFull, PayloadKind};
 
 const DEK: [u8; 32] = [0x44; 32];
 const NOW: i64 = 1_800_000_000_000;
+const CLAIM: UploadClaim = UploadClaim {
+    put_key: [0x50; 32],
+    pull_commit: [0x60; 32],
+};
 
 fn db_path(tag: &str) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -955,7 +959,7 @@ fn a_file_the_node_holds_is_not_pinned_for_its_recipient() {
     let node = [0x9A; ADDRESS_LEN];
     let pinned = || store.files_usage(HOLD_CUTOFF).unwrap().pinned;
     assert!(store
-        .file_upload_add(&out.file_id, &SENT_TO, &node, NOW)
+        .file_upload_add(&out.file_id, &SENT_TO, &node, &CLAIM, NOW)
         .unwrap());
     assert_eq!(pinned(), tally(1000, 1), "named only");
     assert!(store.file_upload_start(&out.file_id, NOW).unwrap());
@@ -982,6 +986,7 @@ fn a_file_the_node_holds_for_another_recipient_stays_pinned() {
             &out.file_id,
             &[0x0E; ADDRESS_LEN],
             &[0x9A; ADDRESS_LEN],
+            &CLAIM,
             NOW,
         )
         .unwrap();

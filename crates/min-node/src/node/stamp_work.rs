@@ -46,6 +46,7 @@ pub(super) enum FollowUp {
     Upload(StampedUpload),
     Archive(channel::StampedArchive),
     Carry(StampedCarry),
+    FilePut(file_put::StampedClaim),
 }
 
 impl StampWork {
@@ -138,6 +139,9 @@ pub(super) async fn on_stamp_done<T: Transport>(
         }
         FollowUp::Archive(archive) => {
             channel::finish_archive(archive, stamps, transport, events_tx, state).await;
+        }
+        FollowUp::FilePut(claim) => {
+            file_put::on_stamp(claim, stamps, clock, transport, state).await;
         }
         FollowUp::Carry(carry) => {
             finish_carry(

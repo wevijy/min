@@ -390,6 +390,7 @@ pub(super) async fn on_link_data<T: Transport>(
                 req.data.as_deref(),
                 &config.propagation,
                 propagation_gate,
+                my_propagation_dest.as_ref(),
                 clock,
                 transport,
                 state,

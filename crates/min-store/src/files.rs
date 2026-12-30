@@ -555,7 +555,7 @@ pub use storage::{
     ChatFilesUsage, DropScope, FileKind, FilesTally, FilesUsage, HeldFile, KindTally, FILE_KINDS,
 };
 pub use transfers::{pulling_file_path, sealed_file_path, FileTransfer, TransferState};
-pub use uploads::{FileUpload, UploadState};
+pub use uploads::{FileUpload, UploadClaim, UploadState};
 
 #[cfg(test)]
 mod tests;

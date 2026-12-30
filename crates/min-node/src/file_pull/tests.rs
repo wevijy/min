@@ -63,13 +63,19 @@ fn bytes_before_a_segment_is_what_the_earlier_segments_hold() {
 
 #[test]
 fn request_and_answer_round_trip_and_refuse_other_shapes() {
-    let req = encode_request(&ID, 7);
-    assert_eq!(req.len(), SEGMENT_HEADER_LEN);
-    assert_eq!(decode_request(&req), Some((ID, 7)));
-    assert_eq!(decode_request(&req[..SEGMENT_HEADER_LEN - 1]), None);
-    let mut long = req.clone();
-    long.push(0);
-    assert_eq!(decode_request(&long), None);
+    // TASK-935: the holder is shown the pull key after the same header.
+    for key in [None, Some([0x5B; HOLD_KEY_LEN])] {
+        let req = encode_request(&ID, 7, key.as_ref());
+        assert_eq!(
+            req.len(),
+            SEGMENT_HEADER_LEN + key.map_or(0, |_| HOLD_KEY_LEN)
+        );
+        assert_eq!(decode_request(&req), Some((ID, 7, key)));
+        assert_eq!(decode_request(&req[..req.len() - 1]), None);
+        let mut long = req.clone();
+        long.push(0);
+        assert_eq!(decode_request(&long), None);
+    }
 
     let answer = encode_segment(&ID, 7, b"sealed");
     assert_eq!(decode_segment(&answer), Some((ID, 7, &b"sealed"[..])));

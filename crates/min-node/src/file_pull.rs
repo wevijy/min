@@ -4,7 +4,8 @@
 //! raised itself, and resumes where it stopped.
 //!
 //! - **Request.** A link request on path `min:file`, data
-//!   `file_id ‖ segment: u32 BE` ([`encode_request`]).
+//!   `file_id ‖ segment: u32 BE`, and from the node that holds the file the
+//!   pull key after them ([`encode_request`]).
 //! - **Answer.** A Resource of [`SEGMENT_HEADER_LEN`] header bytes (the same
 //!   `file_id ‖ segment`) and then the segment's sealed chunks as they sit
 //!   on the sender's disk ([`encode_segment`]); or a link response with a
@@ -21,7 +22,8 @@
 //! TASK-336: when the sender named a node to hold the file, the pull asks
 //! the node the same questions over its propagation destination, the node
 //! first (TASK-799). A failed or refused try goes to the other source next;
-//! only a refusal from both ends the pull.
+//! only a refusal from both ends the pull. The node is shown the file's pull
+//! key and no address (TASK-935, `min_crypto::file_hold`).
 //!
 //! Sans-io: no transport, no clock, no store; time comes in as an argument.
 //! The node half is `crate::node::file_pull`.
@@ -30,6 +32,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::Duration;
 
+use min_crypto::file_hold::HOLD_KEY_LEN;
 use min_crypto::file_seal::{
     chunk_count, sealed_chunk_offset, sealed_len, CHUNK_OVERHEAD, FILE_CHUNK_LEN, FILE_ID_LEN,
 };
@@ -257,17 +260,29 @@ fn split_header(buf: &[u8]) -> Option<([u8; FILE_ID_LEN], u32, &[u8])> {
     Some((file_id, segment, &buf[SEGMENT_HEADER_LEN..]))
 }
 
-/// The data of a request for `segment` of `file_id`.
-pub fn encode_request(file_id: &[u8; FILE_ID_LEN], segment: u32) -> Vec<u8> {
-    header(file_id, segment).to_vec()
+/// The data of a request for `segment` of `file_id`; `pull_key` goes to the
+/// node that holds the file, and to no one else.
+pub fn encode_request(
+    file_id: &[u8; FILE_ID_LEN],
+    segment: u32,
+    pull_key: Option<&[u8; HOLD_KEY_LEN]>,
+) -> Vec<u8> {
+    let mut out = header(file_id, segment).to_vec();
+    out.extend_from_slice(pull_key.map_or(&[][..], |key| key));
+    out
 }
 
-/// A request's `(file_id, segment)`; `None` unless it is exactly that.
-pub fn decode_request(data: &[u8]) -> Option<([u8; FILE_ID_LEN], u32)> {
-    match split_header(data)? {
-        (file_id, segment, []) => Some((file_id, segment)),
-        _ => None,
-    }
+/// A request's file, segment and pull key.
+pub type PullRequest = ([u8; FILE_ID_LEN], u32, Option<[u8; HOLD_KEY_LEN]>);
+
+/// A request's fields; `None` unless it is exactly that.
+pub fn decode_request(data: &[u8]) -> Option<PullRequest> {
+    let (file_id, segment, rest) = split_header(data)?;
+    let pull_key = match rest {
+        [] => None,
+        key => Some(key.try_into().ok()?),
+    };
+    Some((file_id, segment, pull_key))
 }
 
 /// The answer to a request: the header, then the sealed bytes.
@@ -346,6 +361,16 @@ pub struct PartProgress {
     pub eta_secs: u64,
 }
 
+/// TASK-935: the key a pull shows the node that holds its file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PullKey(pub [u8; HOLD_KEY_LEN]);
+
+impl std::fmt::Debug for PullKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PullKey(..)")
+    }
+}
+
 /// One pull in flight: the Link raised to the sender, and the segment asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pull {
@@ -358,6 +383,9 @@ pub struct Pull {
     pub peer: [u8; ADDRESS_LEN],
     /// TASK-336: `peer` is the node holding the file, not its sender.
     pub from_holder: bool,
+    /// TASK-935: what the holder is shown; `None` for a pull from the sender,
+    /// which serves by the asker's address.
+    pub pull_key: Option<PullKey>,
     /// The segment asked and not yet answered; `None` while the Link comes up
     /// or a busy answer waits for [`BUSY_RETRY`].
     pub asked: Option<u32>,
@@ -545,6 +573,7 @@ impl FilePulls {
                 shape,
                 peer,
                 from_holder,
+                pull_key: None,
                 asked: None,
                 waiting_since: now,
                 asked_at: None,
@@ -554,6 +583,13 @@ impl FilePulls {
                 busy_since: None,
             },
         );
+    }
+
+    /// TASK-935: the pull on `link_id` shows the holder `key`.
+    pub fn note_pull_key(&mut self, link_id: &[u8; LINK_ID_LEN], key: PullKey) {
+        if let Some(pull) = self.by_link.get_mut(link_id) {
+            pull.pull_key = Some(key);
+        }
     }
 
     /// TASK-420: whether a Resource of declared data length `data_len`

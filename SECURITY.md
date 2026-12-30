@@ -173,16 +173,18 @@ improving on the analysis is:
   while one that pays with a stamp (the default) uploads under a throwaway
   identity, and a node's refusal does not make it name itself
   (`UNLINK-6B-STORAGE-NODE-REMAINDERS`); over a direct TCP connection the
-  node sees the connection's address. **Files are not covered by any of
-  this** (a photo or a voice note sent the usual way travels inside the
-  message and is covered; a photo sent as a file is not). A file left on a
-  storage node is uploaded under the sender's permanent identity and names
-  the recipient's permanent address, and the recipient proves that address
-  to download it. So the node learns who sent a file to whom, when, and how big it is, but
-  cannot open it. The app does this by default whenever a storage node is
-  chosen and Bluetooth is not its only connection; Settings → Network → "Files through a node" → "Never" turns it off, and a file
-  then arrives only while the sender is online. Tracked as
-  `UNLINK-6B-REMAINDER-BUNDLES-FILES-POLL`. A node that announces itself and answers on its permanent
+  node sees the connection's address. A file left on a storage node names
+  nobody either (`PN-FILE-NAMES-BOTH-CORRESPONDENTS`): it is uploaded and
+  downloaded over Links raised under throwaway identities, its place is paid
+  for with a stamp, and the node hands it to whoever shows a key derived
+  from the file's own key, which travels sealed in the message. The node
+  keeps no address and cannot open the file. It does see how big the file
+  is, when it was uploaded and fetched, and from which connections: with
+  direct TCP connections those can tell it which two sides exchanged it. A
+  sender set to pay with its name shows it here too. The app leaves files on
+  the node by default whenever one is chosen and Bluetooth is not its only
+  connection; Settings → Network → "Files through a node" → "Never" turns it
+  off, and a file then arrives only while the sender is online. A node that announces itself and answers on its permanent
   address (a server, a node run from the library defaults) still collects
   by name. A contact who holds only the bare address shares no meeting
   secret, so it files no mail on a storage node at all: the message waits

@@ -491,9 +491,8 @@ pub(super) async fn on_command<T: Transport>(
                 // TASK-336: the node that is to hold the file, if any.
                 Ok(file) => {
                     let holder = super::file_put::holder_for(
-                        &file_id,
+                        &file,
                         &recipient_hash,
-                        file.size(),
                         &config.propagation,
                         clock,
                         state,

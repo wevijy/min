@@ -465,7 +465,16 @@ fn file_info_tells_where_an_upload_stands() {
     };
     let named_none = info(&api);
     assert!(store
-        .file_upload_add(&sealed.file_id, &bob, &node, now)
+        .file_upload_add(
+            &sealed.file_id,
+            &bob,
+            &node,
+            &min_store::files::UploadClaim {
+                put_key: [1; 32],
+                pull_commit: [2; 32],
+            },
+            now,
+        )
         .expect("add"));
     let waiting = info(&api);
     store

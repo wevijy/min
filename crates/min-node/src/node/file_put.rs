@@ -16,6 +16,10 @@
 //! segment the node wants, or settles the row; the segment's proof asks
 //! again ([`on_proved`]); and [`drive`] ends uploads whose Link died or
 //! stalled, which the next tick resumes from wherever the node says.
+//!
+//! TASK-935: the node is told neither who sends nor who the file is for. A
+//! new claim pays for its place with a stamp the node prices; the work goes
+//! off the loop ([`pay`]) and its end asks again ([`on_stamp`]).
 
 use std::io::{Read, Seek, SeekFrom};
 
@@ -23,25 +27,27 @@ use super::*;
 use crate::events::FileUploadStatus;
 use crate::file_policy::UploadMode;
 use crate::file_pull as fp;
-use crate::file_put::{PutAnswer, PutRequest};
+use crate::file_put::{PutAnswer, PutRequest, PutStamp};
+use min_crypto::file_hold;
 use min_crypto::file_seal::FILE_ID_LEN;
-use min_store::files::{sealed_file_path, UploadState};
+use min_store::files::{sealed_file_path, FileUpload, UploadClaim, UploadState};
 
 type FileId = [u8; FILE_ID_LEN];
 
-/// The propagation node a reference to `file_id`, sent to `recipient`,
-/// names as its holder, recorded so that a queued copy names the same one
-/// and keeps its bytes. One already named for this recipient stays.
-/// Otherwise: the node mail to `recipient` goes through, when its card says
-/// it holds files of `size` bytes and the user uploads at all.
+/// The propagation node a reference to `file`, sent to `recipient`, names
+/// as its holder, recorded so that a queued copy names the same one and
+/// keeps its bytes. One already named for this recipient stays. Otherwise:
+/// the node mail to `recipient` goes through, when its card says it holds
+/// files this large and the user uploads at all. The keys of the claim are
+/// made here, where the file key is at hand (TASK-935).
 pub(super) fn holder_for(
-    file_id: &FileId,
+    file: &min_lxmf::FileRef,
     recipient: &[u8; ADDRESS_LEN],
-    size: u64,
     propagation_cfg: &crate::config::PropagationConfig,
     clock: Clock,
     state: &NodeLoopState,
 ) -> Option<[u8; ADDRESS_LEN]> {
+    let file_id = file.file_id();
     if let Ok(Some(node)) = state.store.file_upload_holder(file_id, recipient) {
         return Some(node);
     }
@@ -56,12 +62,16 @@ pub(super) fn holder_for(
         .path_table
         .get(&node)
         .and_then(|entry| crate::pn_announce::decode(&entry.app_data))?;
-    if card.max_file_bytes == 0 || size > card.max_file_bytes {
+    if card.max_file_bytes == 0 || file.size() > card.max_file_bytes {
         return None;
     }
+    let claim = UploadClaim {
+        put_key: rand::random(),
+        pull_commit: file_hold::pull_commit(&file_hold::pull_key(file.file_key(), file_id)),
+    };
     match state
         .store
-        .file_upload_add(file_id, recipient, &node, clock.unix_ms_i64())
+        .file_upload_add(file_id, recipient, &node, &claim, clock.unix_ms_i64())
     {
         Ok(true) => Some(node),
         // Named for another recipient: the node holds it only for that one.
@@ -151,6 +161,7 @@ pub(super) fn cancel(
     if let Some(link) = state.file_uploads.link_of(&file_id) {
         state.file_uploads.end(&link, None);
     }
+    state.file_uploads.forget_payment(&file_id);
     info!(file_id = %hex::encode(file_id), "TASK-336: upload cancelled");
     emit(
         events_tx,
@@ -177,6 +188,7 @@ pub(super) fn on_direct_pull(
 
 /// The tick: each pending upload without a Link in flight gets one.
 pub(super) async fn start_uploads<T: Transport>(
+    propagation_cfg: &crate::config::PropagationConfig,
     clock: Clock,
     my_lxmf_dest: &Destination,
     transport: &T,
@@ -207,6 +219,7 @@ pub(super) async fn start_uploads<T: Transport>(
         let leg = crate::client_channel::ClientLeg::FilePut {
             node: up.node,
             file_id: up.file_id,
+            unnamed: propagation_cfg.upload_auth == crate::config::UploadAuth::Stamp,
         };
         match super::client_channel::open(
             up.node,
@@ -260,11 +273,10 @@ pub(super) async fn ask<T: Transport>(
         state.file_uploads.end(&link_id, Some(now));
         return;
     };
-    let request = PutRequest {
-        file_id,
-        recipient: row.recipient,
-        size: row.size,
-        chunk_len: row.chunk_len,
+    let Some(request) = request_of(&row, state.file_uploads.stamp_of(&file_id)) else {
+        // The migration refused such rows; one left has nothing to show.
+        state.file_uploads.end(&link_id, None);
+        return;
     };
     let (pkt, _) = crate::link::state::build_request_packet(
         link_id,
@@ -276,6 +288,100 @@ pub(super) async fn ask<T: Transport>(
     );
     transport.broadcast(pkt.to_bytes()).await;
     state.file_uploads.note_asked(&link_id, now);
+}
+
+/// The question `row`'s upload asks, paid with `stamp`; `None` for an upload
+/// without the keys of its claim.
+fn request_of(row: &FileUpload, stamp: Option<PutStamp>) -> Option<PutRequest> {
+    let claim = row.claim?;
+    Some(PutRequest {
+        file_id: row.file_id,
+        pull_commit: claim.pull_commit,
+        put_key: claim.put_key,
+        size: row.size,
+        chunk_len: row.chunk_len,
+        stamp,
+    })
+}
+
+/// TASK-935: the claim of `file_id` whose stamp is worked, and the hour.
+pub(super) struct StampedClaim {
+    file_id: FileId,
+    epoch: u64,
+}
+
+/// TASK-935: the node asks a stamp of `cost` over the claim of `file_id`:
+/// the work goes off the loop, and [`on_stamp`] ends it. `false`: it will
+/// not be paid — over what this node pays, or [`crate::file_put::MAX_CLAIM_STAMPS`]
+/// were refused.
+fn pay(file_id: FileId, cost: u32, epoch: u64, state: &mut NodeLoopState) -> bool {
+    if cost > crate::config::MAX_ACCEPTED_STAMP_COST {
+        warn!(
+            cost,
+            max = crate::config::MAX_ACCEPTED_STAMP_COST,
+            "TASK-935: the node's price of a file is over the ceiling"
+        );
+        return false;
+    }
+    // The answer came twice: the stamp is being worked already.
+    if state.file_uploads.is_paying(&file_id) {
+        return true;
+    }
+    let Some(row) = state.store.file_upload(&file_id).ok().flatten() else {
+        return false;
+    };
+    let Some(request) = request_of(&row, None) else {
+        return false;
+    };
+    if !state.file_uploads.start_paying(file_id) {
+        return false;
+    }
+    info!(file_id = %hex::encode(file_id), cost, "TASK-935: the place on the node is being paid for");
+    state.propagation.stamps.spawn(
+        vec![request.stamp_material(&row.node, epoch)],
+        cost,
+        super::stamp_work::FollowUp::FilePut(StampedClaim { file_id, epoch }),
+    );
+    true
+}
+
+/// TASK-935: the work for a claim ended. Its Link, if it still carries the
+/// upload, asks again with the stamp; otherwise the next tick raises one,
+/// and the stamp goes out there.
+pub(super) async fn on_stamp<T: Transport>(
+    claim: StampedClaim,
+    stamps: Result<Vec<[u8; crate::stamp::STAMP_SIZE]>, String>,
+    clock: Clock,
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
+    let StampedClaim { file_id, epoch } = claim;
+    let now = tokio::time::Instant::now();
+    let stamp = match stamps.as_deref() {
+        Ok([stamp]) => Some(PutStamp {
+            epoch,
+            stamp: *stamp,
+        }),
+        other => {
+            warn!(outcome = ?other.err(), "TASK-935: stamp work failed — the upload waits");
+            None
+        }
+    };
+    let link = state.file_uploads.note_paid(&file_id, stamp, now);
+    let wanted = matches!(
+        state.store.file_upload(&file_id),
+        Ok(Some(row)) if row.state == UploadState::Pending
+    );
+    if !wanted {
+        state.file_uploads.forget_payment(&file_id);
+    }
+    match link {
+        Some(link) if stamp.is_some() => ask(link, clock, transport, state).await,
+        Some(link) => {
+            state.file_uploads.end(&link, Some(now));
+        }
+        None => {}
+    }
 }
 
 /// The node's answer on `link_id`, which carries an upload.
@@ -292,6 +398,7 @@ pub(super) async fn on_response<T: Transport>(
     };
     let settled = match body.and_then(PutAnswer::decode) {
         Some(PutAnswer::Upload { next_segment }) => {
+            state.file_uploads.forget_payment(&file_id);
             if let Ok(Some(info)) = state.store.file_info(&file_id) {
                 emit(
                     events_tx,
@@ -332,6 +439,22 @@ pub(super) async fn on_response<T: Transport>(
             );
             UploadState::OnNode
         }
+        Some(PutAnswer::Pay { cost, epoch }) => {
+            if pay(file_id, cost, epoch, state) {
+                return;
+            }
+            UploadState::Refused
+        }
+        Some(PutAnswer::Later) => {
+            info!(
+                file_id = %hex::encode(file_id),
+                "TASK-935: the node checks no more stamps now — the upload waits"
+            );
+            state
+                .file_uploads
+                .end(&link_id, Some(tokio::time::Instant::now()));
+            return;
+        }
         Some(PutAnswer::Refused(refusal)) => {
             warn!(
                 file_id = %hex::encode(file_id),
@@ -367,6 +490,7 @@ pub(super) async fn on_response<T: Transport>(
         Err(e) => warn!(error = %e, "TASK-336: upload state not recorded"),
     }
     state.file_uploads.end(&link_id, None);
+    state.file_uploads.forget_payment(&file_id);
 }
 
 /// Read `segment` of `file_id` off the disk and start it as a Resource on

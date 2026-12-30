@@ -7,7 +7,8 @@
 //!   upgrade proved, and only for a file this node sent that address in a
 //!   message not deleted. Anything else gets the one answer `NotServed`.
 //!   TASK-336: a propagation node serves, on a Link to its propagation
-//!   destination, a file it holds whole for the address the upgrade proved.
+//!   destination, a file it holds whole, to who shows the file's pull key;
+//!   it is told no address (TASK-935).
 //! - **Source** (TASK-336): a pull whose sender named a holder node asks
 //!   the holder first (TASK-799) and turns to the other source after each
 //!   failure or refusal; a refusal from both ends it.
@@ -26,6 +27,7 @@ use crate::events::{FileRefusal, FileTransferStatus};
 use crate::file_policy::{file_policy, FileDecision, FileQuery};
 use crate::file_pull::{self as fp, Answer, Refusal};
 use crate::resource_session::SegmentAsk;
+use min_crypto::file_hold;
 use min_crypto::file_seal::{sealed_chunk_offset, FileOpener, FILE_ID_LEN};
 use min_store::files::{pulling_file_path, sealed_file_path, FileTransfer, TransferState};
 
@@ -170,7 +172,7 @@ fn serve_job(
             )
         })
         .ok_or(Refusal::NotServed)?;
-    let (file_id, segment) = data
+    let (file_id, segment, pull_key) = data
         .and_then(fp::decode_request)
         .ok_or(Refusal::NotServed)?;
     // TASK-638 item 1: one answer at a time on a Link, for the holder too;
@@ -190,7 +192,7 @@ fn serve_job(
         SegmentAsk::Busy => return Err(Refusal::Busy),
     }
     if kind == Some(LinkTargetKind::Propagation) {
-        return held_job(file_id, segment, asker, state).map(Some);
+        return held_job(file_id, segment, pull_key, asker, state).map(Some);
     }
     // TASK-582: a store error is no answer about the file — `Busy`, which
     // the asker retries, not `NotServed`, which ends its pull. And nothing
@@ -223,18 +225,21 @@ fn serve_job(
 }
 
 /// TASK-336: a request on a Link to this node's propagation destination,
-/// for a file it holds whole for `asker`.
+/// for a file it holds whole. TASK-935: `pull_key` is the right to it, and
+/// `asker` only the throwaway name of this Link.
 fn held_job(
     file_id: FileId,
     segment: u32,
+    pull_key: Option<[u8; file_hold::HOLD_KEY_LEN]>,
     asker: [u8; min_identity::ADDRESS_LEN],
     state: &NodeLoopState,
 ) -> Result<ServeJob, Refusal> {
+    let shown = file_hold::pull_commit(&pull_key.ok_or(Refusal::NotServed)?);
     let held = state
         .store
         .pn_file(&file_id)
         .map_err(|_| Refusal::Busy)?
-        .filter(|h| h.complete && h.recipient == asker)
+        .filter(|h| h.complete && min_crypto::ct_eq(&h.pull_commit, &shown))
         .ok_or(Refusal::NotServed)?;
     let range =
         fp::segment_bytes(held.size, held.chunk_len, segment.into()).ok_or(Refusal::NotServed)?;
@@ -550,6 +555,18 @@ pub(super) async fn start_pulls<T: Transport>(
             continue;
         }
         let source = t.holder.filter(|_| from_holder).unwrap_or(t.peer);
+        // TASK-935: read before the Link: without it there is nothing to ask
+        // the holder with, and the next try goes to the sender.
+        let hold_key = match from_holder.then(|| pull_key(me, &t.file_id, state)) {
+            None => None,
+            Some(Ok(key)) => Some(fp::PullKey(file_hold::pull_key(&key, &t.file_id))),
+            Some(Err(error)) => {
+                warn!(%error, "TASK-935: no key to show the holder");
+                state.file_pulls.note_failed(t.file_id, true, now);
+                note_waiting(events_tx, t.file_id);
+                continue;
+            }
+        };
         let leg = crate::client_channel::ClientLeg::FilePull {
             peer: source,
             file_id: t.file_id,
@@ -582,6 +599,9 @@ pub(super) async fn start_pulls<T: Transport>(
                 state
                     .file_pulls
                     .note_opened(link_id, t.file_id, shape, source, from_holder, now);
+                if let Some(key) = hold_key {
+                    state.file_pulls.note_pull_key(&link_id, key);
+                }
                 // TASK-420: every try is told — the tap's, the automatic
                 // download's, the retry after `Waiting` — or the bubble
                 // stands on its last word through the Link and the first
@@ -859,7 +879,10 @@ async fn send_request<T: Transport>(
     state: &mut NodeLoopState,
 ) -> Option<u32> {
     let now = tokio::time::Instant::now();
-    let file_id = state.file_pulls.get(&link_id).map(|p| p.file_id)?;
+    let (file_id, hold_key) = state
+        .file_pulls
+        .get(&link_id)
+        .map(|p| (p.file_id, p.pull_key))?;
     if !may_run(&file_id, state) {
         info!(
             file_id = %hex::encode(file_id),
@@ -902,7 +925,11 @@ async fn send_request<T: Transport>(
         role.tx_dir(),
         clock.unix_secs_f64(),
         fp::file_path_hash(),
-        Some(fp::encode_request(&file_id, segment)),
+        Some(fp::encode_request(
+            &file_id,
+            segment,
+            hold_key.as_ref().map(|key| &key.0),
+        )),
     );
     transport.broadcast(pkt.to_bytes()).await;
     Some(segment)
@@ -1452,6 +1479,47 @@ mod request_tests {
     }
 }
 
+/// Tests: one Link to this node, on which the upgrade proved `peer`.
+#[cfg(test)]
+pub(super) fn link_with_proved_peer(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    target_kind: crate::link::state::LinkTargetKind,
+    peer: [u8; ADDRESS_LEN],
+) -> crate::link::state::LinkRegistry {
+    use crate::link::state::{LinkRole, LinkSession, LinkState, UpgradeStage};
+    let asker = PrivateIdentity::generate();
+    let now = std::time::Instant::now();
+    let mut links = crate::link::state::LinkRegistry::new();
+    let _ = links.insert(LinkSession {
+        established_hops: None,
+        link_id,
+        derived_key: zeroize::Zeroizing::new([0x2C; 64]),
+        role: LinkRole::Responder,
+        target_kind,
+        state: LinkState::Active,
+        activated_at: now,
+        last_inbound: now,
+        last_keepalive_sent: None,
+        awaiting_reply_since: None,
+        verified_identity: Some(asker.public_bytes()),
+        rtt: None,
+        responder_lp_wire: None,
+        source: None,
+        pq: Default::default(),
+        mtu: min_packet::RNS_MTU,
+    });
+    links.set_upgrading(&link_id, UpgradeStage::AwaitDone);
+    assert!(links.upgrade(
+        &link_id,
+        &[9u8; 64],
+        min_ratchet::link_upgrade::VerifiedPeer {
+            address: peer,
+            identity: asker.public(),
+        }
+    ));
+    links
+}
+
 #[cfg(test)]
 mod serve_refusal_tests {
     use super::*;
@@ -1462,11 +1530,9 @@ mod serve_refusal_tests {
     /// control is the same ask on a quiet Link, which is served.
     #[test]
     fn a_held_file_is_not_served_past_an_outgoing_resource() {
-        use crate::link::state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
-        use min_ratchet::link_upgrade::VerifiedPeer;
+        use crate::link::state::{LinkRole, LinkTargetKind};
         use min_store::pn_files::PnFileRequest;
         const LINK: [u8; min_packet::LINK_ID_LEN] = [0x4E; min_packet::LINK_ID_LEN];
-        const DK: [u8; 64] = [0x2C; 64];
         let dir = std::env::temp_dir().join(format!("min-pn-serve-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1475,58 +1541,40 @@ mod serve_refusal_tests {
         );
         state.store = min_store::Store::open(dir.join("node.db"), None).unwrap();
 
-        let asker = min_identity::PrivateIdentity::generate();
-        let asker_addr = [0x3A; ADDRESS_LEN];
-        let now = std::time::Instant::now();
-        let mut links = LinkRegistry::new();
-        let _ = links.insert(LinkSession {
-            established_hops: None,
-            link_id: LINK,
-            derived_key: zeroize::Zeroizing::new(DK),
-            role: LinkRole::Responder,
-            target_kind: LinkTargetKind::Propagation,
-            state: LinkState::Active,
-            activated_at: now,
-            last_inbound: now,
-            last_keepalive_sent: None,
-            awaiting_reply_since: None,
-            verified_identity: Some(asker.public_bytes()),
-            rtt: None,
-            responder_lp_wire: None,
-            source: None,
-            pq: Default::default(),
-            mtu: min_packet::RNS_MTU,
-        });
-        links.set_upgrading(&LINK, crate::link::state::UpgradeStage::AwaitDone);
-        assert!(links.upgrade(
-            &LINK,
-            &[9u8; 64],
-            VerifiedPeer {
-                address: asker_addr,
-                identity: asker.public(),
-            }
-        ));
-        state.link_registry = links;
+        state.link_registry =
+            link_with_proved_peer(LINK, LinkTargetKind::Propagation, [0x3A; ADDRESS_LEN]);
 
         let file_id = [0x6A; FILE_ID_LEN];
         let (size, chunk_len) = (1024u64, 1024u32);
+        let key = [0x3B; file_hold::HOLD_KEY_LEN];
         let req = PnFileRequest {
             file_id,
-            recipient: asker_addr,
-            uploader: [0x3B; ADDRESS_LEN],
+            pull_commit: file_hold::pull_commit(&key),
+            put_commit: [0x3C; file_hold::HOLD_COMMIT_LEN],
             size,
             chunk_len,
             sealed_len: min_crypto::file_seal::sealed_len(size, chunk_len),
         };
-        state.store.pn_file_reserve(&req, u64::MAX, 0, 1).unwrap();
+        state.store.pn_file_reserve(&req, u64::MAX, 1).unwrap();
         state.store.pn_file_complete(&file_id, 2).unwrap();
-        let ask = fp::encode_request(&file_id, 0);
+        let ask = fp::encode_request(&file_id, 0, Some(&key));
 
         assert!(
             serve_job(LINK, Some(&ask), &mut state).is_ok(),
             "control: a quiet Link is served"
         );
-        let mut rctx = ResourceLinkContext::new(DK, LINK, LinkRole::Responder, min_packet::RNS_MTU);
+        // TASK-935: whoever does not show the file's key is not served,
+        // whatever address the Link proved.
+        for wrong in [None, Some(&[0x3D; file_hold::HOLD_KEY_LEN])] {
+            let ask = fp::encode_request(&file_id, 0, wrong);
+            assert_eq!(
+                serve_job(LINK, Some(&ask), &mut state).err(),
+                Some(Refusal::NotServed),
+                "{wrong:?}"
+            );
+        }
+        let mut rctx =
+            ResourceLinkContext::new([0x2C; 64], LINK, LinkRole::Responder, min_packet::RNS_MTU);
         rctx.start_send_raw(&[0x5A; 2048], &[1, 2, 3, 4], &[5, 6, 7, 8])
             .unwrap();
         assert!(rctx.has_outgoing(), "scene: a Resource is going out");

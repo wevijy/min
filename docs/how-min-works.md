@@ -610,7 +610,15 @@ only for a file in a message it sent to that address and has not deleted
 
 **A file can wait on a propagation node** (`min_node::file_put`,
 `pn_files`). The sender uploads the sealed file on the path `min:file-put`;
-the node never has the key. The node keeps it for `PN_FILE_TTL` (7 days), or
+the node never has the key. It is told no address either (TASK-935): both
+Links are raised under throwaway identities, and the message's file key
+stands for the correspondents. The recipient shows a pull key derived from
+it, which the node checks against the commitment the sender left
+(`min_crypto::file_hold`); the sender resumes an upload by a random put key.
+A new upload pays for its place with a stamp worked over the claim, the node
+and the hour; the price is the node's price of an envelope, a bit more per
+doubling past 16 MiB (`pn_files::claim_cost`). The node keeps a file for
+`PN_FILE_TTL` (7 days), or
 for `PN_FILE_AFTER_SERVED` (1 hour) after it handed out the last segment.
 Its quota refuses a new file rather than evicting an old one. By default a
 phone does not upload over BLE.
@@ -937,9 +945,9 @@ Measure on the side where the mechanism lives.
   its permanent address raises this Link under a throwaway identity and
   asks for mailboxes only. An upload that pays with a stamp, the default,
   goes under a throwaway identity too (TASK-617); one that pays with a name
-  shows it. The node still learns which envelopes one visitor took. Files
-  are not covered: an upload goes under the sender's permanent identity and
-  names the recipient's permanent address (TASK-935). Mail is pulled when a
+  shows it. The node still learns which envelopes one visitor took. A file
+  left there names nobody either (TASK-935, §3); the node sees its size, the
+  times and the connections it came and went by. Mail is pulled when a
   neighbour connects, not pushed on the recipient's announce; a node that
   announces itself is still pushed mail filed under its address.
 - **No NAT traversal.** Over the internet a node reaches another only through

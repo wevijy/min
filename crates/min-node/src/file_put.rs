@@ -5,9 +5,18 @@
 //!
 //! - **Question.** A link request on path `min:file-put` over a client Link
 //!   to the node's `lxmf.propagation`, data
-//!   `file_id ‖ recipient ‖ size: u64 BE ‖ chunk_len: u32 BE`
-//!   ([`PutRequest`]). The node answers with where the upload stands
-//!   ([`PutAnswer`]): the segment it wants next, whole, or a refusal.
+//!   `file_id ‖ pull_commit ‖ put_key ‖ size: u64 BE ‖ chunk_len: u32 BE`,
+//!   then `epoch: u64 BE ‖ stamp` when it pays ([`PutRequest`]). The node
+//!   answers with where the upload stands ([`PutAnswer`]): the segment it
+//!   wants next, whole, a price, or a refusal.
+//! - **No address** (TASK-935). The question names neither correspondent:
+//!   the file is pulled by the key `pull_commit` commits to, the upload
+//!   resumed by `put_key` (`min_crypto::file_hold`), and the Link is raised
+//!   under a throwaway identity.
+//! - **The price.** A new claim pays for its place with a stamp, worked over
+//!   the claim, the node and the hour ([`PutRequest::stamp_material`]); the
+//!   node names the price ([`PutAnswer::Pay`]) once it has the room. An
+//!   upload that goes on pays nothing.
 //! - **Segment.** The sender answers "upload segment N" with a Resource in
 //!   the pull's own format (`crate::file_pull::encode_segment`), and asks
 //!   again once it is proved. The node binds the Resource to the segment it
@@ -24,8 +33,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use min_crypto::file_hold::{HOLD_COMMIT_LEN, HOLD_KEY_LEN};
 use min_crypto::file_seal::FILE_ID_LEN;
-use min_identity::ADDRESS_LEN;
+use min_identity::{full_hash, ADDRESS_LEN};
 use min_packet::request::TRUNCATED_HASH_LEN;
 use min_packet::LINK_ID_LEN;
 use min_transport::TransportAddr;
@@ -33,6 +43,7 @@ use tokio::time::Instant;
 
 use crate::file_policy::UploadMode;
 use crate::file_pull::{decode_segment, PULL_RETRY, PULL_STALL};
+use crate::stamp::STAMP_SIZE;
 
 /// The link request path of an upload.
 pub const FILE_PUT_PATH: &[u8] = b"min:file-put";
@@ -42,52 +53,117 @@ pub fn file_put_path_hash() -> [u8; TRUNCATED_HASH_LEN] {
     min_packet::request::truncated_hash(FILE_PUT_PATH)
 }
 
-/// `file_id ‖ recipient ‖ size ‖ chunk_len`.
-pub const PUT_REQUEST_LEN: usize = FILE_ID_LEN + ADDRESS_LEN + 8 + 4;
+/// `file_id ‖ pull_commit ‖ put_key ‖ size ‖ chunk_len`.
+pub const PUT_REQUEST_LEN: usize = FILE_ID_LEN + HOLD_COMMIT_LEN + HOLD_KEY_LEN + 8 + 4;
+/// `epoch ‖ stamp`, after the request that pays.
+pub const PUT_STAMP_LEN: usize = 8 + STAMP_SIZE;
+/// Domain of the work a claim pays with.
+const CLAIM_STAMP_DOMAIN: &[u8] = b"min-file-claim-v1";
+
+/// TASK-935: how many stamps one claim is worked before its node counts as
+/// refusing it: the second covers an hour that turned while the first was
+/// worked, the third a node restarted with another price. Without an end a
+/// node that takes no stamp would keep the phone working.
+pub const MAX_CLAIM_STAMPS: u32 = 3;
 
 /// How many uploads run at once: one, so an upload does not split the
 /// sender's airtime with its own pulls and messages more than it must.
 pub const MAX_UPLOADS: usize = 1;
 
-/// The sender's question: where does the upload of this file stand?
+/// TASK-935: the work a new claim pays with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PutStamp {
+    /// The hour it was worked for, as the node named it.
+    pub epoch: u64,
+    /// The stamp over [`PutRequest::stamp_material`].
+    pub stamp: [u8; STAMP_SIZE],
+}
+
+/// The sender's question: where does the upload of this file stand?
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct PutRequest {
     /// The file.
     pub file_id: [u8; FILE_ID_LEN],
-    /// The `lxmf.delivery` address the node serves it to.
-    pub recipient: [u8; ADDRESS_LEN],
+    /// Commitment to the key the node serves it to.
+    pub pull_commit: [u8; HOLD_COMMIT_LEN],
+    /// The key that resumes this upload.
+    pub put_key: [u8; HOLD_KEY_LEN],
     /// Plaintext size.
     pub size: u64,
     /// Plaintext chunk length.
     pub chunk_len: u32,
+    /// What a new claim pays with; `None` until the node names a price.
+    pub stamp: Option<PutStamp>,
+}
+
+/// Neither the keys nor what they open.
+impl std::fmt::Debug for PutRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PutRequest")
+            .field("size", &self.size)
+            .field("chunk_len", &self.chunk_len)
+            .field("stamp", &self.stamp.map(|s| s.epoch))
+            .finish_non_exhaustive()
+    }
 }
 
 impl PutRequest {
-    /// The request's data.
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(PUT_REQUEST_LEN);
+    fn claim(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(PUT_REQUEST_LEN + PUT_STAMP_LEN);
         out.extend_from_slice(&self.file_id);
-        out.extend_from_slice(&self.recipient);
+        out.extend_from_slice(&self.pull_commit);
+        out.extend_from_slice(&self.put_key);
         out.extend_from_slice(&self.size.to_be_bytes());
         out.extend_from_slice(&self.chunk_len.to_be_bytes());
         out
     }
 
+    /// The request's data.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = self.claim();
+        if let Some(paid) = &self.stamp {
+            out.extend_from_slice(&paid.epoch.to_be_bytes());
+            out.extend_from_slice(&paid.stamp);
+        }
+        out
+    }
+
     /// A request's fields; `None` unless the data is exactly that.
     pub fn decode(data: &[u8]) -> Option<Self> {
-        if data.len() != PUT_REQUEST_LEN {
-            return None;
-        }
         let (file_id, rest) = data.split_first_chunk::<FILE_ID_LEN>()?;
-        let (recipient, rest) = rest.split_first_chunk::<ADDRESS_LEN>()?;
+        let (pull_commit, rest) = rest.split_first_chunk::<HOLD_COMMIT_LEN>()?;
+        let (put_key, rest) = rest.split_first_chunk::<HOLD_KEY_LEN>()?;
         let (size, rest) = rest.split_first_chunk::<8>()?;
-        let (chunk_len, _) = rest.split_first_chunk::<4>()?;
+        let (chunk_len, rest) = rest.split_first_chunk::<4>()?;
+        let stamp = match rest {
+            [] => None,
+            paid => {
+                let (epoch, stamp) = paid.split_first_chunk::<8>()?;
+                Some(PutStamp {
+                    epoch: u64::from_be_bytes(*epoch),
+                    stamp: stamp.try_into().ok()?,
+                })
+            }
+        };
         Some(Self {
             file_id: *file_id,
-            recipient: *recipient,
+            pull_commit: *pull_commit,
+            put_key: *put_key,
             size: u64::from_be_bytes(*size),
             chunk_len: u32::from_be_bytes(*chunk_len),
+            stamp,
         })
+    }
+
+    /// What the claim's stamp is worked over: the claim, the `node` it is
+    /// made to and the `epoch`. A stamp pays for one file on one node, for
+    /// an hour or two: an empty claim collected as stalled pays again.
+    pub fn stamp_material(&self, node: &[u8; ADDRESS_LEN], epoch: u64) -> [u8; 32] {
+        let mut out = CLAIM_STAMP_DOMAIN.to_vec();
+        out.extend_from_slice(node);
+        out.extend_from_slice(&epoch.to_be_bytes());
+        out.extend_from_slice(&self.claim());
+        full_hash(&out)
     }
 }
 
@@ -100,7 +176,7 @@ pub enum PutRefusal {
     TooBig,
     /// The quota or the disk has no room for it.
     Full,
-    /// The node holds a different upload under this id.
+    /// The node holds this id under other keys.
     Taken,
 }
 
@@ -116,6 +192,16 @@ pub enum PutAnswer {
     Complete,
     /// The node will not hold it.
     Refused(PutRefusal),
+    /// TASK-935: there is room; a stamp of `cost` over the claim and this
+    /// `epoch` takes the place.
+    Pay {
+        /// Leading zero bits of the work.
+        cost: u32,
+        /// The hour the stamp is worked for.
+        epoch: u64,
+    },
+    /// TASK-935: the node checks no more stamps now; ask again later.
+    Later,
 }
 
 impl PutAnswer {
@@ -132,6 +218,13 @@ impl PutAnswer {
             Self::Refused(PutRefusal::TooBig) => vec![4],
             Self::Refused(PutRefusal::Full) => vec![5],
             Self::Refused(PutRefusal::Taken) => vec![6],
+            Self::Pay { cost, epoch } => {
+                let mut out = vec![7];
+                out.extend_from_slice(&cost.to_be_bytes());
+                out.extend_from_slice(&epoch.to_be_bytes());
+                out
+            }
+            Self::Later => vec![8],
         }
     }
 
@@ -146,6 +239,14 @@ impl PutAnswer {
             [4] => Self::Refused(PutRefusal::TooBig),
             [5] => Self::Refused(PutRefusal::Full),
             [6] => Self::Refused(PutRefusal::Taken),
+            [7, price @ ..] => {
+                let (cost, epoch) = price.split_first_chunk::<4>()?;
+                Self::Pay {
+                    cost: u32::from_be_bytes(*cost),
+                    epoch: u64::from_be_bytes(epoch.try_into().ok()?),
+                }
+            }
+            [8] => Self::Later,
             _ => return None,
         })
     }
@@ -185,10 +286,24 @@ pub struct Upload {
     pub last_sent: Option<u32>,
 }
 
+/// TASK-935: where the payment of one claim stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Payment {
+    /// The stamp worked and not yet taken or refused by the node.
+    stamp: Option<PutStamp>,
+    /// A stamp is being worked off the loop.
+    working: bool,
+    /// Stamps worked since the claim was last taken.
+    worked: u32,
+}
+
 /// The uploads in flight, by the Link that carries each.
 #[derive(Default)]
 pub struct FileUploads {
     by_link: HashMap<[u8; LINK_ID_LEN], Upload>,
+    /// By file and not by Link: a Link that dies while the stamp is worked
+    /// does not lose it.
+    payments: HashMap<[u8; FILE_ID_LEN], Payment>,
     retry_at: HashMap<[u8; FILE_ID_LEN], Instant>,
     /// Connected peers that are not BLE, for [`UploadMode::NotOverBle`].
     ip_peers: HashSet<TransportAddr>,
@@ -221,12 +336,64 @@ impl FileUploads {
         }
     }
 
-    /// Whether an upload may start for `file_id` now: none runs for it, the
-    /// cap has room and its retry pause is over.
+    /// Whether an upload may start for `file_id` now: none runs for it, no
+    /// stamp is being worked for it, the cap has room and its retry pause is
+    /// over.
     pub fn may_start(&self, file_id: &[u8; FILE_ID_LEN], now: Instant) -> bool {
         self.by_link.len() < MAX_UPLOADS
+            && !self.is_paying(file_id)
             && !self.by_link.values().any(|u| &u.file_id == file_id)
             && self.retry_at.get(file_id).is_none_or(|at| now >= *at)
+    }
+
+    /// TASK-935: whether a stamp for `file_id` is being worked.
+    pub fn is_paying(&self, file_id: &[u8; FILE_ID_LEN]) -> bool {
+        self.payments.get(file_id).is_some_and(|p| p.working)
+    }
+
+    /// TASK-935: the stamp the claim of `file_id` goes out with.
+    pub fn stamp_of(&self, file_id: &[u8; FILE_ID_LEN]) -> Option<PutStamp> {
+        self.payments.get(file_id)?.stamp
+    }
+
+    /// TASK-935: the node asks a stamp for `file_id`. `true`: one is to be
+    /// worked, and [`Self::note_paid`] brings it. `false`: one is worked
+    /// already, or [`MAX_CLAIM_STAMPS`] were and the node took none.
+    pub fn start_paying(&mut self, file_id: [u8; FILE_ID_LEN]) -> bool {
+        let payment = self.payments.entry(file_id).or_default();
+        // The stamp it went out with is the one refused.
+        payment.stamp = None;
+        if payment.working || payment.worked >= MAX_CLAIM_STAMPS {
+            return false;
+        }
+        payment.working = true;
+        payment.worked += 1;
+        true
+    }
+
+    /// TASK-935: the work for `file_id` ended, with a `stamp` or without. The
+    /// upload that waited for it, if its Link still carries it, waits anew.
+    pub fn note_paid(
+        &mut self,
+        file_id: &[u8; FILE_ID_LEN],
+        stamp: Option<PutStamp>,
+        now: Instant,
+    ) -> Option<[u8; LINK_ID_LEN]> {
+        if let Some(payment) = self.payments.get_mut(file_id) {
+            payment.working = false;
+            payment.stamp = stamp;
+        }
+        let link = self.link_of(file_id)?;
+        self.note_alive(&link, now);
+        Some(link)
+    }
+
+    /// TASK-935: the node took the claim of `file_id`, or the upload ended:
+    /// what was paid for it is spent.
+    pub fn forget_payment(&mut self, file_id: &[u8; FILE_ID_LEN]) {
+        if !self.is_paying(file_id) {
+            self.payments.remove(file_id);
+        }
     }
 
     /// A Link `link_id` to `node` is coming up for `file_id`.
@@ -323,13 +490,15 @@ impl FileUploads {
 
     /// The uploads stalled past [`PULL_STALL`], or past
     /// [`SEGMENT_SENDS_MAX`] starts of one segment (TASK-638): removed, each
-    /// paused for [`PULL_RETRY`].
+    /// paused for [`PULL_RETRY`]. One whose stamp is being worked waits for
+    /// this device, not for the node.
     pub fn take_stalled(&mut self, now: Instant) -> Vec<Upload> {
         let stalled: Vec<_> = self
             .by_link
             .iter()
             .filter(|(_, u)| {
-                now.saturating_duration_since(u.waiting_since) >= PULL_STALL
+                (now.saturating_duration_since(u.waiting_since) >= PULL_STALL
+                    && !self.is_paying(&u.file_id))
                     || u.same_segment_sends > SEGMENT_SENDS_MAX
             })
             .map(|(link, _)| *link)

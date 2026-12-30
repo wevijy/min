@@ -99,6 +99,7 @@ ALLOWED = {
     ("crates/min-node/src/link/initiator.rs", "rand::rng"): (1, "crypto", "Link salt"),
     ("crates/min-node/src/node.rs", "rand::rng"): (1, "crypto", "PQ-Link cookie secret"),
     ("crates/min-node/src/node/command/contact.rs", "rand::rng"): (1, "id", "PQ-LR handshake id"),
+    ("crates/min-node/src/node/file_put.rs", "rand::random"): (1, "crypto", "put key of a file upload"),
     ("crates/min-node/src/node/group_meta_send.rs", "rand::rng"): (1, "id", "blob id"),
     ("crates/min-node/src/node/nearby.rs", "rand::random"): (5, "crypto", "nearby exchange secret, decoy tags and their shuffle, the key of a decoy clock packet"),
     ("crates/min-node/src/node/opportunistic.rs", "rand::random"): (2, "crypto", "watch tokens"),

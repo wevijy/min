@@ -160,7 +160,13 @@ fn a_cancel_with_no_node_survives_the_next_start() {
     let sent = sealed_file(&dir.0);
     {
         let s = store(&dir.0);
-        assert!(s.file_upload_add(&sent, &PEER, &NODE, 1_000).unwrap());
+        let claim = min_store::files::UploadClaim {
+            put_key: [1; 32],
+            pull_commit: [2; 32],
+        };
+        assert!(s
+            .file_upload_add(&sent, &PEER, &NODE, &claim, 1_000)
+            .unwrap());
         assert!(s.file_upload_start(&sent, 1_001).unwrap());
         assert_eq!(s.file_uploads_pending().unwrap().len(), 1, "control");
     }

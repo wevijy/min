@@ -7,9 +7,9 @@ const DEK: [u8; 32] = [0x44; 32];
 const NOW: i64 = 1_800_000_000_000;
 const HOUR: i64 = 60 * 60 * 1000;
 const WEEK: i64 = 7 * 24 * HOUR;
-const BOB: [u8; ADDRESS_LEN] = [0xB0; ADDRESS_LEN];
-const ALICE: [u8; ADDRESS_LEN] = [0xA1; ADDRESS_LEN];
-const MALLORY: [u8; ADDRESS_LEN] = [0x66; ADDRESS_LEN];
+const PULL: [u8; HOLD_COMMIT_LEN] = [0xB0; HOLD_COMMIT_LEN];
+const PUT: [u8; HOLD_COMMIT_LEN] = [0xA1; HOLD_COMMIT_LEN];
+const OTHER: [u8; HOLD_COMMIT_LEN] = [0x66; HOLD_COMMIT_LEN];
 
 fn db_path(tag: &str) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -53,8 +53,8 @@ impl Drop for Scene {
 fn req(id: u8, sealed_len: u64) -> PnFileRequest {
     PnFileRequest {
         file_id: [id; FILE_ID_LEN],
-        recipient: BOB,
-        uploader: ALICE,
+        pull_commit: PULL,
+        put_commit: PUT,
         size: sealed_len - 16,
         chunk_len: 64 * 1024,
         sealed_len,
@@ -66,15 +66,11 @@ fn a_file_over_the_quota_is_refused_and_nothing_is_evicted() {
     let s = Scene::new("quota");
     let quota = 1_000;
     assert_eq!(
-        s.store
-            .pn_file_reserve(&req(1, 600), quota, u64::MAX, NOW)
-            .unwrap(),
+        s.store.pn_file_reserve(&req(1, 600), quota, NOW).unwrap(),
         PnReservation::Upload { next_segment: 0 }
     );
     assert_eq!(
-        s.store
-            .pn_file_reserve(&req(2, 401), quota, u64::MAX, NOW)
-            .unwrap(),
+        s.store.pn_file_reserve(&req(2, 401), quota, NOW).unwrap(),
         PnReservation::Full,
         "600 + 401 is over 1000"
     );
@@ -84,9 +80,7 @@ fn a_file_over_the_quota_is_refused_and_nothing_is_evicted() {
         "the held file stays"
     );
     assert_eq!(
-        s.store
-            .pn_file_reserve(&req(3, 400), quota, u64::MAX, NOW)
-            .unwrap(),
+        s.store.pn_file_reserve(&req(3, 400), quota, NOW).unwrap(),
         PnReservation::Upload { next_segment: 0 },
         "live control: exactly the room left fits"
     );
@@ -94,48 +88,40 @@ fn a_file_over_the_quota_is_refused_and_nothing_is_evicted() {
 }
 
 #[test]
-fn an_upload_resumes_only_for_its_own_uploader_and_sizes() {
+fn an_upload_resumes_only_under_its_own_keys_and_sizes() {
     let s = Scene::new("resume");
     let first = req(1, 500);
-    s.store
-        .pn_file_reserve(&first, 10_000, u64::MAX, NOW)
-        .unwrap();
+    s.store.pn_file_reserve(&first, 10_000, NOW).unwrap();
     s.store.pn_file_advance(&first.file_id, 3, NOW).unwrap();
     assert_eq!(
-        s.store
-            .pn_file_reserve(&first, 10_000, u64::MAX, NOW)
-            .unwrap(),
+        s.store.pn_file_reserve(&first, 10_000, NOW).unwrap(),
         PnReservation::Upload { next_segment: 3 }
     );
     let mut stranger = first.clone();
-    stranger.uploader = MALLORY;
+    stranger.put_commit = OTHER;
     let mut resized = first.clone();
     resized.sealed_len += 1;
     let mut readdressed = first.clone();
-    readdressed.recipient = MALLORY;
+    readdressed.pull_commit = OTHER;
     for (what, other) in [
-        ("uploader", stranger),
+        ("put key", stranger),
         ("size", resized),
-        ("recipient", readdressed),
+        ("pull key", readdressed),
     ] {
         assert_eq!(
-            s.store
-                .pn_file_reserve(&other, 10_000, u64::MAX, NOW)
-                .unwrap(),
+            s.store.pn_file_reserve(&other, 10_000, NOW).unwrap(),
             PnReservation::Taken,
             "{what}"
         );
     }
     s.store.pn_file_complete(&first.file_id, NOW).unwrap();
     assert_eq!(
-        s.store
-            .pn_file_reserve(&first, 10_000, u64::MAX, NOW)
-            .unwrap(),
+        s.store.pn_file_reserve(&first, 10_000, NOW).unwrap(),
         PnReservation::Complete
     );
     let held = s.store.pn_file(&first.file_id).unwrap().unwrap();
     assert!(held.complete);
-    assert_eq!((held.recipient, held.uploader), (BOB, ALICE));
+    assert_eq!((held.pull_commit, held.put_commit), (PULL, PUT));
 }
 
 #[test]
@@ -144,9 +130,7 @@ fn gc_takes_a_file_after_its_ttl_or_an_hour_after_it_was_served() {
     let dir = s.dir();
     std::fs::create_dir_all(&dir).unwrap();
     for id in [1, 2, 3] {
-        s.store
-            .pn_file_reserve(&req(id, 100), 10_000, u64::MAX, NOW)
-            .unwrap();
+        s.store.pn_file_reserve(&req(id, 100), 10_000, NOW).unwrap();
         s.store.pn_file_complete(&[id; FILE_ID_LEN], NOW).unwrap();
         std::fs::write(pn_file_path(&dir, &[id; FILE_ID_LEN]), b"x").unwrap();
     }
@@ -196,56 +180,8 @@ fn gc_takes_a_file_after_its_ttl_or_an_hour_after_it_was_served() {
 fn an_in_memory_store_reserves_but_has_no_directory() {
     let store = Store::open_in_memory().unwrap();
     assert!(store.pn_files_dir().is_err());
-    store
-        .pn_file_reserve(&req(1, 100), 1_000, u64::MAX, NOW)
-        .unwrap();
+    store.pn_file_reserve(&req(1, 100), 1_000, NOW).unwrap();
     assert_eq!(store.pn_files_gc(NOW + WEEK, WEEK, HOUR, WEEK).unwrap(), 1);
-}
-
-/// TASK-583 AC#1: claims with no byte behind them cost their claimant
-/// nothing. One uploader's unfinished claims stop at its share of the quota
-/// past its first one, so a second uploader still puts a file; a finished
-/// upload no longer counts as a claim.
-#[test]
-fn pn_file_quota_survives_empty_claims() {
-    let s = Scene::new("claims");
-    let quota = 1_000;
-    let share = quota / 4;
-    let mallory = |id: u8, len: u64| PnFileRequest {
-        uploader: MALLORY,
-        ..req(id, len)
-    };
-    assert_eq!(
-        s.store
-            .pn_file_reserve(&mallory(1, 300), quota, share, NOW)
-            .unwrap(),
-        PnReservation::Upload { next_segment: 0 },
-        "the first upload goes, larger than the share"
-    );
-    for id in 2..=4 {
-        assert_eq!(
-            s.store
-                .pn_file_reserve(&mallory(id, 200), quota, share, NOW)
-                .unwrap(),
-            PnReservation::Full,
-            "a second unfinished claim past the share"
-        );
-    }
-    assert_eq!(
-        s.store
-            .pn_file_reserve(&req(9, 600), quota, share, NOW)
-            .unwrap(),
-        PnReservation::Upload { next_segment: 0 },
-        "another uploader still puts a file"
-    );
-    s.store.pn_file_complete(&[1; FILE_ID_LEN], NOW).unwrap();
-    assert_eq!(
-        s.store
-            .pn_file_reserve(&mallory(5, 100), quota, share, NOW)
-            .unwrap(),
-        PnReservation::Upload { next_segment: 0 },
-        "a finished upload is no claim"
-    );
 }
 
 /// TASK-583 AC#2: an unfinished upload with no segment written for the
@@ -255,9 +191,7 @@ fn pn_file_quota_survives_empty_claims() {
 fn pn_file_stalled_upload_expires_early() {
     let s = Scene::new("stalled");
     for id in 1..=3 {
-        s.store
-            .pn_file_reserve(&req(id, 100), 10_000, u64::MAX, NOW)
-            .unwrap();
+        s.store.pn_file_reserve(&req(id, 100), 10_000, NOW).unwrap();
     }
     s.store
         .pn_file_advance(&[2; FILE_ID_LEN], 1, NOW + HOUR / 2)

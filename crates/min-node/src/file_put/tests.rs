@@ -5,27 +5,112 @@ use super::*;
 use crate::file_pull::encode_segment;
 
 const ID: [u8; FILE_ID_LEN] = [0xF1; FILE_ID_LEN];
-const BOB: [u8; ADDRESS_LEN] = [0xB0; ADDRESS_LEN];
 const NODE: [u8; ADDRESS_LEN] = [0x9A; ADDRESS_LEN];
 const LINK: [u8; LINK_ID_LEN] = [0x11; LINK_ID_LEN];
 
-/// The question round-trips, and anything but its exact length is no
-/// question.
-#[test]
-fn a_put_request_round_trips_and_only_at_its_length() {
-    let req = PutRequest {
+fn request(stamp: Option<PutStamp>) -> PutRequest {
+    PutRequest {
         file_id: ID,
-        recipient: BOB,
+        pull_commit: [0xB0; HOLD_COMMIT_LEN],
+        put_key: [0xA0; HOLD_KEY_LEN],
         size: (1 << 30) + 7,
         chunk_len: 64 * 1024,
-    };
-    let wire = req.encode();
-    assert_eq!(wire.len(), PUT_REQUEST_LEN);
-    assert_eq!(PutRequest::decode(&wire), Some(req));
-    assert_eq!(PutRequest::decode(&wire[..PUT_REQUEST_LEN - 1]), None);
-    let mut long = wire.clone();
-    long.push(0);
-    assert_eq!(PutRequest::decode(&long), None);
+        stamp,
+    }
+}
+
+const STAMP: PutStamp = PutStamp {
+    epoch: 0x0102_0304_0506_0708,
+    stamp: [0x5A; STAMP_SIZE],
+};
+
+/// The question round-trips, unpaid and paid, and anything but its two exact
+/// lengths is no question.
+#[test]
+fn a_put_request_round_trips_and_only_at_its_lengths() {
+    for (stamp, len) in [
+        (None, PUT_REQUEST_LEN),
+        (Some(STAMP), PUT_REQUEST_LEN + PUT_STAMP_LEN),
+    ] {
+        let req = request(stamp);
+        let wire = req.encode();
+        assert_eq!(wire.len(), len);
+        assert_eq!(PutRequest::decode(&wire), Some(req));
+        assert_eq!(PutRequest::decode(&wire[..len - 1]), None);
+        let mut long = wire.clone();
+        long.push(0);
+        assert_eq!(PutRequest::decode(&long), None);
+    }
+}
+
+/// TASK-935: a stamp pays for one claim, on one node, in one hour: the work
+/// covers every field of the claim, the node and the epoch, and not the
+/// stamp itself.
+#[test]
+fn a_claims_work_covers_the_claim_the_node_and_the_hour() {
+    let base = request(None);
+    let work = base.stamp_material(&NODE, 7);
+    assert_eq!(work, request(Some(STAMP)).stamp_material(&NODE, 7));
+    let mut others = vec![
+        base.stamp_material(&[0x9B; ADDRESS_LEN], 7),
+        base.stamp_material(&NODE, 8),
+    ];
+    for (field, change) in [
+        ("file", (|r| r.file_id[0] ^= 1) as fn(&mut PutRequest)),
+        ("pull commit", |r| r.pull_commit[0] ^= 1),
+        ("put key", |r| r.put_key[0] ^= 1),
+        ("size", |r| r.size += 1),
+        ("chunk", |r| r.chunk_len += 1),
+    ] {
+        let mut other = base;
+        change(&mut other);
+        assert_ne!(other, base, "{field}");
+        others.push(other.stamp_material(&NODE, 7));
+    }
+    others.push(work);
+    others.sort_unstable();
+    others.dedup();
+    assert_eq!(others.len(), 8, "every change is other work");
+}
+
+/// TASK-935: one stamp is worked at a time; it outlives its Link and goes
+/// out on the next; and a node that takes none ends the upload.
+#[test]
+fn a_claims_payment_outlives_its_link_and_ends() {
+    let t0 = Instant::now();
+    let mut ups = FileUploads::default();
+    ups.note_opened(LINK, ID, NODE, t0);
+    ups.note_asked(&LINK, t0);
+    assert_eq!(ups.stamp_of(&ID), None);
+    assert!(ups.start_paying(ID));
+    assert!(!ups.start_paying(ID), "one is worked already");
+    assert!(
+        ups.take_stalled(t0 + PULL_STALL).is_empty(),
+        "the node owes nothing while the stamp is worked"
+    );
+
+    // The Link dies; no other is raised while the work runs.
+    ups.end(&LINK, None);
+    assert!(!ups.may_start(&ID, t0));
+    assert_eq!(ups.note_paid(&ID, Some(STAMP), t0), None);
+    assert!(ups.may_start(&ID, t0));
+    assert_eq!(ups.stamp_of(&ID), Some(STAMP), "kept for the next Link");
+
+    // Refused: the next price drops it, and the third is the last.
+    let at = t0 + PULL_STALL;
+    ups.note_opened(LINK, ID, NODE, t0);
+    for _ in 1..MAX_CLAIM_STAMPS {
+        assert!(ups.start_paying(ID));
+        assert_eq!(ups.stamp_of(&ID), None);
+        assert_eq!(ups.note_paid(&ID, Some(STAMP), at), Some(LINK));
+        assert!(ups.take_stalled(at).is_empty(), "it waits anew");
+    }
+    assert!(!ups.start_paying(ID), "no stamp was taken");
+
+    // Taken: the count starts over.
+    ups.forget_payment(&ID);
+    assert_eq!(ups.stamp_of(&ID), None);
+    assert!(ups.start_paying(ID));
 }
 
 /// Every answer round-trips; a body that is none of them is no answer.
@@ -41,11 +126,25 @@ fn every_put_answer_round_trips() {
         PutAnswer::Refused(PutRefusal::TooBig),
         PutAnswer::Refused(PutRefusal::Full),
         PutAnswer::Refused(PutRefusal::Taken),
+        PutAnswer::Pay {
+            cost: 14,
+            epoch: 0x0102_0304_0506_0708,
+        },
+        PutAnswer::Later,
     ];
     for answer in answers {
         assert_eq!(PutAnswer::decode(&answer.encode()), Some(answer));
     }
-    for junk in [&[][..], &[0, 1, 2], &[2], &[7], &[1, 0]] {
+    for junk in [
+        &[][..],
+        &[0, 1, 2],
+        &[2],
+        &[7],
+        &[7; 14],
+        &[8, 0],
+        &[9],
+        &[1, 0],
+    ] {
         assert_eq!(PutAnswer::decode(junk), None, "{junk:?}");
     }
 }

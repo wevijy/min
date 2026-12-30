@@ -643,6 +643,75 @@ fn migrate_v58_to_v59_orders_a_new_edit_after_an_old_one() {
     let _ = std::fs::remove_file(&tmp);
 }
 
+/// TASK-935: an upgraded node keeps no address of a file's correspondents:
+/// the rows that hold them are dropped, and the table has no column for one.
+/// An upload the sender recorded before has no key to show, so an unfinished
+/// one is refused and a finished one keeps its state.
+#[test]
+fn migrate_v84_to_v85_forgets_who_sent_a_held_file_to_whom() {
+    let tmp = tempdir_path();
+    let _ = std::fs::remove_file(&tmp);
+    let (waiting, pending, held) = ([1u8; 32], [2u8; 32], [3u8; 32]);
+    {
+        let conn = Connection::open(&tmp).unwrap();
+        Store::configure(&conn).unwrap();
+        conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+            .unwrap();
+        for &(n, sql) in MIGRATIONS.iter().filter(|&&(n, _)| n <= 84) {
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                rusqlite::params![n],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO pn_files (file_id, recipient, uploader, size, chunk_len, sealed_len, \
+             created_at_ms) VALUES (?1, ?2, ?3, 10, 65536, 26, 1)",
+            rusqlite::params![&waiting[..], &[0xB0u8; 24][..], &[0xA1u8; 24][..]],
+        )
+        .unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        for (id, state) in [(waiting, 4), (pending, 0), (held, 1)] {
+            conn.execute(
+                "INSERT INTO file_uploads (file_id, recipient, node, state, updated_at_ms) \
+                 VALUES (?1, ?2, ?3, ?4, 1)",
+                rusqlite::params![&id[..], &[0xB0u8; 24][..], &[0x9Au8; 24][..], state],
+            )
+            .unwrap();
+        }
+    }
+    let store = Store::open(&tmp, None).expect("re-open after v84");
+    assert_eq!(store.pn_files_bytes().unwrap(), 0, "the old rows are gone");
+    let columns: Vec<String> = store
+        .conn
+        .prepare("SELECT name FROM pragma_table_info('pn_files')")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(columns.contains(&"pull_commit".to_string()), "{columns:?}");
+    for gone in ["recipient", "uploader"] {
+        assert!(!columns.contains(&gone.to_string()), "{columns:?}");
+    }
+    let state = |id: [u8; 32]| -> (i64, bool) {
+        store
+            .conn
+            .query_row(
+                "SELECT state, put_key IS NULL FROM file_uploads WHERE file_id = ?1",
+                rusqlite::params![&id[..]],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    assert_eq!(state(waiting), (2, true));
+    assert_eq!(state(pending), (2, true));
+    assert_eq!(state(held), (1, true));
+    drop(store);
+    let _ = std::fs::remove_file(&tmp);
+}
+
 /// TASK-426: a voice note of ours sent before v60 had no way to be reported
 /// heard; NULL would put the "not heard" dot on every old voice of the
 /// history. Unknown is not "not heard": the migration marks the old ones,

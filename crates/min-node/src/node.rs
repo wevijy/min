@@ -1507,7 +1507,15 @@ pub async fn node_loop<T: Transport>(
             .await;
             file_pull::start_pulls(clock, &me, &my_lxmf_dest, &transport, &events_tx, &mut state)
                 .await;
-            file_put::start_uploads(clock, &my_lxmf_dest, &transport, &events_tx, &mut state).await;
+            file_put::start_uploads(
+                &config.propagation,
+                clock,
+                &my_lxmf_dest,
+                &transport,
+                &events_tx,
+                &mut state,
+            )
+            .await;
         }
 
         _ = secure_flush_tick.tick() => {

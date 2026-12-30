@@ -374,7 +374,7 @@ pub(super) fn note_failure(
             // pause that doubles while the sender's Links keep failing.
             super::file_pull::end_on_failed_link(&link_id, events_tx, state);
         }
-        ClientLeg::FilePut { node, file_id } => {
+        ClientLeg::FilePut { node, file_id, .. } => {
             warn!(
                 link_id = %hex::encode(link_id),
                 ?reason,

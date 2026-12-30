@@ -2,8 +2,10 @@
 //! TASK-336: sealed files a
 //! propagation node holds for offline recipients.
 //!
-//! The node has no key to these files and no message names them, so they
-//! live apart from this device's own `files`: rows in `pn_files`, content
+//! The node has no key to these files, no message names them, and nothing
+//! here names a correspondent (TASK-935: a file is pulled and its upload
+//! resumed by a key the row holds a commitment to, not by an address), so
+//! they live apart from this device's own `files`: rows in `pn_files`, content
 //! in `<db file name>-pn-files/`. An upload arrives into `<file_id hex>.part`
 //! segment by segment and is renamed to `.mnf` when the last one is written;
 //! only then is the file served. Writing is the caller's (file I/O off the
@@ -21,8 +23,8 @@
 
 use std::path::{Path, PathBuf};
 
+use min_crypto::file_hold::HOLD_COMMIT_LEN;
 use min_crypto::file_seal::FILE_ID_LEN;
-use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
 
 use crate::{Result, Store, StoreError};
@@ -61,10 +63,10 @@ pub fn uploading_file_path(dir: &Path, file_id: &[u8; FILE_ID_LEN]) -> PathBuf {
 pub struct PnFileRequest {
     /// The file.
     pub file_id: [u8; FILE_ID_LEN],
-    /// The `lxmf.delivery` address allowed to pull it.
-    pub recipient: [u8; ADDRESS_LEN],
-    /// The address uploading it.
-    pub uploader: [u8; ADDRESS_LEN],
+    /// Commitment to the key that pulls it.
+    pub pull_commit: [u8; HOLD_COMMIT_LEN],
+    /// Commitment to the key that resumes its upload.
+    pub put_commit: [u8; HOLD_COMMIT_LEN],
     /// Plaintext size.
     pub size: u64,
     /// Plaintext bytes per sealed chunk.
@@ -83,7 +85,7 @@ pub enum PnReservation {
     },
     /// The file is already held whole.
     Complete,
-    /// Another uploader holds this id, or this one declared other sizes.
+    /// The id is held under other keys, or with other sizes.
     Taken,
     /// The quota has no room for it.
     Full,
@@ -94,10 +96,10 @@ pub enum PnReservation {
 pub struct PnFile {
     /// The file.
     pub file_id: [u8; FILE_ID_LEN],
-    /// Who may pull it.
-    pub recipient: [u8; ADDRESS_LEN],
-    /// Who uploaded it.
-    pub uploader: [u8; ADDRESS_LEN],
+    /// Commitment to the key that pulls it.
+    pub pull_commit: [u8; HOLD_COMMIT_LEN],
+    /// Commitment to the key that resumes its upload.
+    pub put_commit: [u8; HOLD_COMMIT_LEN],
     /// Plaintext size.
     pub size: u64,
     /// Plaintext bytes per sealed chunk.
@@ -142,25 +144,19 @@ impl Store {
 
     /// Reserve the place of an upload, or find where it stands. A new file
     /// is recorded only when the held bytes plus its sealed length stay
-    /// within `quota_bytes`; an existing one resumes only for its own
-    /// uploader with the same sizes.
-    ///
-    /// TASK-583: and only when the uploader's unfinished claims, this one
-    /// added, stay within `uploader_claims_bytes` — unless it has none: one
-    /// upload at a time is always let through, so a file of any admitted
-    /// size can go. Claims cost the claimant nothing, and without this one
-    /// identity took the whole quota with them.
+    /// within `quota_bytes`; an existing one resumes only under its own keys
+    /// with the same sizes. TASK-935: what a claim costs is the caller's to
+    /// ask before this (`min_node::pn_files::claim_cost`).
     pub fn pn_file_reserve(
         &self,
         req: &PnFileRequest,
         quota_bytes: u64,
-        uploader_claims_bytes: u64,
         now_ms: i64,
     ) -> Result<PnReservation> {
         let tx = self.conn.unchecked_transaction()?;
         if let Some(held) = self.pn_file(&req.file_id)? {
-            let same = held.uploader == req.uploader
-                && held.recipient == req.recipient
+            let same = min_crypto::ct_eq(&held.put_commit, &req.put_commit)
+                && held.pull_commit == req.pull_commit
                 && held.size == req.size
                 && held.chunk_len == req.chunk_len
                 && held.sealed_len == req.sealed_len;
@@ -176,17 +172,13 @@ impl Store {
         if pn_files_bytes.saturating_add(req.sealed_len) > quota_bytes {
             return Ok(PnReservation::Full);
         }
-        let claimed = self.pn_files_unfinished_bytes(&req.uploader)?;
-        if claimed > 0 && claimed.saturating_add(req.sealed_len) > uploader_claims_bytes {
-            return Ok(PnReservation::Full);
-        }
         self.conn.execute(
-            "INSERT INTO pn_files (file_id, recipient, uploader, size, chunk_len, \
+            "INSERT INTO pn_files (file_id, pull_commit, put_commit, size, chunk_len, \
              sealed_len, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 &req.file_id[..],
-                &req.recipient[..],
-                &req.uploader[..],
+                &req.pull_commit[..],
+                &req.put_commit[..],
                 req.size as i64,
                 req.chunk_len,
                 req.sealed_len as i64,
@@ -202,7 +194,7 @@ impl Store {
         let row = self
             .conn
             .query_row(
-                "SELECT recipient, uploader, size, chunk_len, sealed_len, next_segment, \
+                "SELECT pull_commit, put_commit, size, chunk_len, sealed_len, next_segment, \
                  complete_at_ms IS NOT NULL, served_at_ms FROM pn_files WHERE file_id = ?1",
                 params![&file_id[..]],
                 |r| {
@@ -219,14 +211,13 @@ impl Store {
                 },
             )
             .optional()?;
-        let Some((recipient, uploader, size, chunk_len, sealed_len, next, complete, served)) = row
-        else {
+        let Some((pull, put, size, chunk_len, sealed_len, next, complete, served)) = row else {
             return Ok(None);
         };
         Ok(Some(PnFile {
             file_id: *file_id,
-            recipient: fixed(recipient, "recipient width")?,
-            uploader: fixed(uploader, "uploader width")?,
+            pull_commit: fixed(pull, "pull_commit width")?,
+            put_commit: fixed(put, "put_commit width")?,
             size: size as u64,
             chunk_len,
             sealed_len: sealed_len as u64,
@@ -269,17 +260,6 @@ impl Store {
             params![&file_id[..], now_ms],
         )?;
         Ok(())
-    }
-
-    /// TASK-583: sealed bytes of `uploader`'s unfinished uploads.
-    fn pn_files_unfinished_bytes(&self, uploader: &[u8; ADDRESS_LEN]) -> Result<u64> {
-        let total: i64 = self.conn.query_row(
-            "SELECT COALESCE(SUM(sealed_len), 0) FROM pn_files \
-             WHERE uploader = ?1 AND complete_at_ms IS NULL",
-            params![&uploader[..]],
-            |r| r.get(0),
-        )?;
-        Ok(total as u64)
     }
 
     /// Sealed bytes every held row counts against the quota, whole or not.

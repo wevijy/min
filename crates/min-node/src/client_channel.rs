@@ -121,8 +121,8 @@ pub enum ClientLeg {
     /// upgrade is what proves this node's address to it.
     ///
     /// TASK-336: or from the node the sender named to hold it, over that
-    /// node's `lxmf.propagation` (`from_holder`); the node serves it only to
-    /// the recipient the sender named.
+    /// node's `lxmf.propagation` (`from_holder`); the node serves it to who
+    /// shows the file's pull key, so this Link names no one (TASK-935).
     FilePull {
         /// The sender's `lxmf.delivery` address, or the holder's propagation
         /// address when `from_holder`.
@@ -142,6 +142,9 @@ pub enum ClientLeg {
         node: [u8; ADDRESS_LEN],
         /// The file uploaded.
         file_id: [u8; min_crypto::file_seal::FILE_ID_LEN],
+        /// TASK-935: the claim pays with a stamp, so the Link is raised
+        /// under a throwaway identity and the node is not told who sends.
+        unnamed: bool,
     },
 }
 
@@ -172,13 +175,19 @@ impl ClientLeg {
 
     /// TASK-594, TASK-617: the Link of this leg is raised under an identity
     /// made for it alone — a sync that shows no name, or an upload that pays
-    /// with a stamp rather than with its name; TASK-798: a carry too.
+    /// with a stamp rather than with its name; TASK-798: a carry too;
+    /// TASK-935: a file's upload, and its pull from the node that holds it.
     pub fn unnamed(&self) -> bool {
         matches!(
             self,
             Self::Sync { unnamed: true, .. }
                 | Self::Upload { unnamed: true, .. }
                 | Self::Carry { unnamed: true, .. }
+                | Self::FilePut { unnamed: true, .. }
+                | Self::FilePull {
+                    from_holder: true,
+                    ..
+                }
         )
     }
 

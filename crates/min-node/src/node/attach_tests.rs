@@ -224,7 +224,16 @@ fn a_queued_reference_names_the_holder_it_was_sent_with() {
     let node = [0x9A; ADDRESS_LEN];
     assert!(disk
         .store
-        .file_upload_add(&file_id, &[9; ADDRESS_LEN], &node, NOW_MS)
+        .file_upload_add(
+            &file_id,
+            &[9; ADDRESS_LEN],
+            &node,
+            &min_store::files::UploadClaim {
+                put_key: [1; 32],
+                pull_commit: [2; 32],
+            },
+            NOW_MS,
+        )
         .unwrap());
     let sent = OutAttach::Reference(
         file_ref_of(&disk.store, &file_id)

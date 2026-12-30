@@ -4817,16 +4817,13 @@ mod node_helper_tests {
         let reserve = |id: u8, at_ms: i64| {
             let req = PnFileRequest {
                 file_id: [id; 32],
-                recipient: [0xB0; ADDRESS_LEN],
-                uploader: [0xA0; ADDRESS_LEN],
+                pull_commit: [0xB0; 32],
+                put_commit: [0xA0; 32],
                 size: 10,
                 chunk_len: 64 * 1024,
                 sealed_len: 100,
             };
-            let got = state
-                .store
-                .pn_file_reserve(&req, u64::MAX, u64::MAX, at_ms)
-                .unwrap();
+            let got = state.store.pn_file_reserve(&req, u64::MAX, at_ms).unwrap();
             assert_eq!(got, PnReservation::Upload { next_segment: 0 });
         };
         reserve(0xF1, now);
@@ -15330,7 +15327,7 @@ mod member_delivery_tests {
 /// nor shown. The ACK told the sender it was delivered while nothing kept it.
 /// The control arm acknowledges and shows the same body on a store that writes.
 #[cfg(test)]
-mod secure_body_ack_tests {
+pub(super) mod secure_body_ack_tests {
     use super::EventSink;
     use crate::clock::Clock;
     use crate::events::NodeEvent;
@@ -15338,7 +15335,7 @@ mod secure_body_ack_tests {
     use min_transport::{Transport, TransportAddr, TransportEvent};
     use tokio::sync::mpsc;
 
-    pub(super) struct SilentTransport;
+    pub(in crate::node) struct SilentTransport;
     impl Transport for SilentTransport {
         async fn broadcast(&self, _bytes: Vec<u8>) -> usize {
             0

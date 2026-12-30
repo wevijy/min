@@ -11,6 +11,10 @@ const DEK: [u8; 32] = [0x44; 32];
 const NOW: i64 = 1_800_000_000_000;
 const BOB: [u8; ADDRESS_LEN] = [0xB0; ADDRESS_LEN];
 const NODE: [u8; ADDRESS_LEN] = [0x9A; ADDRESS_LEN];
+const CLAIM: UploadClaim = UploadClaim {
+    put_key: [0x50; HOLD_KEY_LEN],
+    pull_commit: [0x60; HOLD_COMMIT_LEN],
+};
 
 /// Removes the database when the test ends.
 struct Scene {
@@ -64,10 +68,12 @@ fn an_upload_is_recorded_once_with_its_file() {
     let scene = Scene::new("add");
     let store = &scene.store;
     let id = scene.file(0x01);
-    assert!(store.file_upload_add(&id, &BOB, &NODE, NOW).unwrap());
+    assert!(store
+        .file_upload_add(&id, &BOB, &NODE, &CLAIM, NOW)
+        .unwrap());
     assert!(
         !store
-            .file_upload_add(&id, &BOB, &[0x9B; ADDRESS_LEN], NOW + 1)
+            .file_upload_add(&id, &BOB, &[0x9B; ADDRESS_LEN], &CLAIM, NOW + 1)
             .unwrap(),
         "one node per file"
     );
@@ -80,12 +86,13 @@ fn an_upload_is_recorded_once_with_its_file() {
             state: UploadState::Waiting,
             size: 3_000_000,
             chunk_len: FILE_CHUNK_LEN,
+            claim: Some(CLAIM),
         }
     );
     assert!(store.file_upload(&[0xEE; FILE_ID_LEN]).unwrap().is_none());
     assert!(
         store
-            .file_upload_add(&[0xEE; FILE_ID_LEN], &BOB, &NODE, NOW)
+            .file_upload_add(&[0xEE; FILE_ID_LEN], &BOB, &NODE, &CLAIM, NOW)
             .is_err(),
         "an upload needs the file's row"
     );
@@ -99,9 +106,9 @@ fn only_a_pending_upload_has_work_and_an_ended_one_stays_ended() {
     let store = &scene.store;
     let (a, b, c) = (scene.file(0x0A), scene.file(0x0B), scene.file(0x0C));
     let w = scene.file(0x0D);
-    store.file_upload_add(&w, &BOB, &NODE, NOW).unwrap();
+    store.file_upload_add(&w, &BOB, &NODE, &CLAIM, NOW).unwrap();
     for (id, at) in [(b, NOW + 2), (a, NOW + 1), (c, NOW + 3)] {
-        store.file_upload_add(&id, &BOB, &NODE, at).unwrap();
+        store.file_upload_add(&id, &BOB, &NODE, &CLAIM, at).unwrap();
         assert!(store.file_upload_start(&id, at).unwrap());
     }
     assert!(store
@@ -134,7 +141,9 @@ fn a_named_upload_waits_until_started_and_names_its_holder() {
     let store = &scene.store;
     let id = scene.file(0x02);
     assert_eq!(store.file_upload_holder(&id, &BOB).unwrap(), None);
-    store.file_upload_add(&id, &BOB, &NODE, NOW).unwrap();
+    store
+        .file_upload_add(&id, &BOB, &NODE, &CLAIM, NOW)
+        .unwrap();
     assert_eq!(store.file_upload_holder(&id, &BOB).unwrap(), Some(NODE));
     assert_eq!(
         store.file_upload_holder(&id, &[0x0E; ADDRESS_LEN]).unwrap(),
@@ -162,7 +171,9 @@ fn cancelling_takes_an_upload_that_has_not_ended() {
     let store = &scene.store;
     let (waiting, pending, held) = (scene.file(0x03), scene.file(0x04), scene.file(0x05));
     for id in [waiting, pending, held] {
-        store.file_upload_add(&id, &BOB, &NODE, NOW).unwrap();
+        store
+            .file_upload_add(&id, &BOB, &NODE, &CLAIM, NOW)
+            .unwrap();
     }
     for id in [pending, held] {
         store.file_upload_start(&id, NOW).unwrap();

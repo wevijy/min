@@ -10,6 +10,7 @@
 //! keeps its bytes. It waits until the message goes through the node or
 //! the user taps upload.
 
+use min_crypto::file_hold::{HOLD_COMMIT_LEN, HOLD_KEY_LEN};
 use min_crypto::file_seal::FILE_ID_LEN;
 use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
@@ -57,6 +58,22 @@ impl UploadState {
     }
 }
 
+/// TASK-935: what an upload shows its node in place of the two addresses
+/// (`min_crypto::file_hold`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct UploadClaim {
+    /// The random key that resumes the upload.
+    pub put_key: [u8; HOLD_KEY_LEN],
+    /// Commitment to the key that pulls the file.
+    pub pull_commit: [u8; HOLD_COMMIT_LEN],
+}
+
+impl std::fmt::Debug for UploadClaim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UploadClaim(..)")
+    }
+}
+
 /// One upload, with the size and chunk length of its file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileUpload {
@@ -72,12 +89,24 @@ pub struct FileUpload {
     pub size: u64,
     /// Plaintext chunk length of the file.
     pub chunk_len: u32,
+    /// What it shows the node; `None` for an upload recorded before
+    /// TASK-935, which no node takes.
+    pub claim: Option<UploadClaim>,
 }
 
-const UPLOAD_COLS: &str = "u.file_id, u.recipient, u.node, u.state, f.size, f.chunk_len \
-     FROM file_uploads u JOIN files f ON f.file_id = u.file_id";
+const UPLOAD_COLS: &str = "u.file_id, u.recipient, u.node, u.state, f.size, f.chunk_len, \
+     u.put_key, u.pull_commit FROM file_uploads u JOIN files f ON f.file_id = u.file_id";
 
-type UploadRow = (Vec<u8>, Vec<u8>, Vec<u8>, i64, i64, u32);
+type UploadRow = (
+    Vec<u8>,
+    Vec<u8>,
+    Vec<u8>,
+    i64,
+    i64,
+    u32,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+);
 
 fn upload_of(r: &rusqlite::Row) -> rusqlite::Result<UploadRow> {
     Ok((
@@ -87,11 +116,26 @@ fn upload_of(r: &rusqlite::Row) -> rusqlite::Result<UploadRow> {
         r.get(3)?,
         r.get(4)?,
         r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
     ))
 }
 
 fn decode(row: UploadRow) -> Result<FileUpload> {
-    let (file_id, recipient, node, state, size, chunk_len) = row;
+    let (file_id, recipient, node, state, size, chunk_len, put_key, pull_commit) = row;
+    let claim = match (put_key, pull_commit) {
+        (Some(put_key), Some(pull_commit)) => Some(UploadClaim {
+            put_key: put_key
+                .as_slice()
+                .try_into()
+                .map_err(|_| corrupt("file_uploads.put_key width"))?,
+            pull_commit: pull_commit
+                .as_slice()
+                .try_into()
+                .map_err(|_| corrupt("file_uploads.pull_commit width"))?,
+        }),
+        _ => None,
+    };
     Ok(FileUpload {
         file_id: file_id
             .as_slice()
@@ -108,12 +152,13 @@ fn decode(row: UploadRow) -> Result<FileUpload> {
         state: UploadState::of(state).ok_or_else(|| corrupt("file_uploads.state"))?,
         size: size as u64,
         chunk_len,
+        claim,
     })
 }
 
 impl Store {
     /// Record that `file_id`, sent to `recipient`, names `node` as its
-    /// holder; the upload waits for [`Store::file_upload_start`].
+    /// holder, with the `claim` it shows that node; the upload waits for [`Store::file_upload_start`].
     /// `Ok(false)` when an upload of the file is already recorded: one node
     /// per file. The file's row must exist.
     pub fn file_upload_add(
@@ -121,17 +166,21 @@ impl Store {
         file_id: &[u8; FILE_ID_LEN],
         recipient: &[u8; ADDRESS_LEN],
         node: &[u8; ADDRESS_LEN],
+        claim: &UploadClaim,
         now_ms: i64,
     ) -> Result<bool> {
         let inserted = self.conn.execute(
-            "INSERT OR IGNORE INTO file_uploads (file_id, recipient, node, state, updated_at_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR IGNORE INTO file_uploads \
+             (file_id, recipient, node, state, updated_at_ms, put_key, pull_commit) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 &file_id[..],
                 &recipient[..],
                 &node[..],
                 UploadState::Waiting.code(),
-                now_ms
+                now_ms,
+                &claim.put_key[..],
+                &claim.pull_commit[..]
             ],
         )?;
         Ok(inserted == 1)

@@ -34,6 +34,10 @@ a user or a packager would care about.
 - A release is one APK per architecture, and the one for phones is 21 MB instead of 68: it no longer carries the emulator's half, and its libraries are compressed. A 32-bit phone, which Min does not support, is meant to refuse it at install.
 - The app's texts are plainer in both languages and call one thing by one name: a contact card, a node, a node that keeps messages, holding phones together.
 
+### Security
+
+- A file left on a node no longer tells the node who sent it and to whom. The node used to learn both permanent addresses. The phone and the node both have to be updated: with an older node, a file arrives only while the sender is online.
+
 ### Fixed
 
 - A node that was on when the backup was made is on after a restore. It used to come back switched off, so friends far away could not reach you until you turned it on.

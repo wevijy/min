@@ -12,11 +12,12 @@
 
 use std::time::Duration;
 
+use min_crypto::file_hold;
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
 use min_node::events::FileTransferStatus;
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
-use min_store::files::{SealedFile, TransferState, UploadState, FILE_READ_MAX};
+use min_store::files::{SealedFile, TransferState, UploadClaim, UploadState, FILE_READ_MAX};
 use min_store::Store;
 use min_transport::{connect_persistent, serve};
 use tokio::sync::mpsc;
@@ -26,6 +27,8 @@ mod common;
 use common::tmp_db;
 
 const MIB: usize = 1 << 20;
+/// What resumes Alice's uploads.
+const PUT_KEY: [u8; file_hold::HOLD_KEY_LEN] = [0xA7; file_hold::HOLD_KEY_LEN];
 
 fn fast_config() -> Config {
     let mut c = Config::default();
@@ -55,6 +58,14 @@ fn import(store: &Store, plain: &[u8], name: &str) -> SealedFile {
         )
         .unwrap();
     sealed
+}
+
+/// The claim Alice's app makes for `f` when the message is written.
+fn claim(f: &SealedFile) -> UploadClaim {
+    UploadClaim {
+        put_key: PUT_KEY,
+        pull_commit: file_hold::pull_commit(&file_hold::pull_key(&f.file_key, &f.file_id)),
+    }
 }
 
 /// Wait until `cond` holds of a fresh look at the database at `db`.
@@ -93,7 +104,7 @@ async fn a_file_held_by_the_node_reaches_its_recipient_after_the_sender_left() {
         let now = min_store::now_ms();
         for f in [&sent, &too_big] {
             assert!(store_a
-                .file_upload_add(&f.file_id, &bob_lxmf.hash, &c_prop.hash, now)
+                .file_upload_add(&f.file_id, &bob_lxmf.hash, &c_prop.hash, &claim(f), now)
                 .unwrap());
             // As the message on the node starts it.
             assert!(store_a.file_upload_start(&f.file_id, now).unwrap());
@@ -174,10 +185,9 @@ async fn a_file_held_by_the_node_reaches_its_recipient_after_the_sender_left() {
         let store_c = Store::open(&db_c, None).unwrap();
         let held = store_c.pn_file(&sent_id).unwrap().expect("C holds it");
         assert!(held.complete);
-        assert_eq!(
-            (held.recipient, held.uploader),
-            (bob_lxmf.hash, alice_lxmf.hash)
-        );
+        // TASK-935: under the file's keys, not the correspondents' names.
+        assert_eq!(held.pull_commit, claim(&sent).pull_commit);
+        assert_eq!(held.put_commit, file_hold::put_commit(&PUT_KEY));
         assert!(
             store_c.pn_file(&too_big_id).unwrap().is_none(),
             "a refused file leaves no row"

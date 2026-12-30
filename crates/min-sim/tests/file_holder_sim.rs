@@ -13,6 +13,11 @@
 //! Counterfactual arm: the same scene with uploads off ("never"). B gets the
 //! reference all the same, and the file never arrives.
 //!
+//! What C learns (TASK-935): the peers its Link upgrades proved
+//! (`LinkPqUpgraded`), in the scene where nobody but C is named on the air,
+//! as in the app. The control arm uploads by name, so the instrument is
+//! shown to see A.
+//!
 //! The node's per-file limit at its default: a file of exactly that size
 //! goes through the node (a measurement arm, run by hand: about six
 //! minutes; the gate holds the default numbers in `min_node::pn_files`
@@ -21,7 +26,8 @@
 
 use std::time::Duration;
 
-use min_node::config::{Config, DEFAULT_MAX_FILE_BYTES};
+use min_identity::ADDRESS_LEN;
+use min_node::config::{Config, UploadAuth, DEFAULT_MAX_FILE_BYTES};
 use min_node::events::{FileTransferStatus, FileUploadStatus, SendStatus};
 use min_node::file_policy::{FileLimits, UploadMode};
 use min_node::{NodeCommand, NodeEvent};
@@ -55,6 +61,16 @@ fn config(id: NodeId) -> Config {
     c.outbox.tick_interval_secs = 1;
     if id == C {
         c.propagation.file_disk_reserve_bytes = 0;
+    }
+    c
+}
+
+/// The app's node: no name on the air, no answer on the permanent address.
+fn hidden(id: NodeId) -> Config {
+    let mut c = config(id);
+    if id != C {
+        c.announce.personal = false;
+        c.announce.answers_permanent = false;
     }
     c
 }
@@ -112,12 +128,24 @@ struct Outcome {
     asked: bool,
     /// B reported the file done.
     done: bool,
+    /// The peers C's Link upgrades proved.
+    proved_to_c: Vec<[u8; ADDRESS_LEN]>,
 }
 
 /// The scene with a file of `bytes` and A's uploads in `mode`. A leaves
 /// once its message lies on C and, when `uploads` says one is due, the
 /// upload has settled.
 async fn run_scene(mode: UploadMode, bytes: u64, uploads: bool) -> Outcome {
+    run_scene_with(&config, mode, bytes, uploads).await
+}
+
+/// [`run_scene`] with the nodes set up by `config_fn`.
+async fn run_scene_with(
+    config_fn: &dyn Fn(NodeId) -> Config,
+    mode: UploadMode,
+    bytes: u64,
+    uploads: bool,
+) -> Outcome {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_ansi(false)
@@ -132,7 +160,7 @@ async fn run_scene(mode: UploadMode, bytes: u64, uploads: bool) -> Outcome {
     // contact is made by a card; the recipient collects it on its return.
     let mut run = spawn_scenario(SpawnArgs {
         scenario: &scenario,
-        config_fn: &config,
+        config_fn,
     })
     .expect("spawn");
     run.nodes[A.0 as usize]
@@ -148,6 +176,7 @@ async fn run_scene(mode: UploadMode, bytes: u64, uploads: bool) -> Outcome {
 
     let mut stored = false;
     let mut upload = None;
+    let mut proved_to_c = Vec::new();
     let sender = async {
         loop {
             let Some((node, _, ev)) = run.next_event().await else {
@@ -162,6 +191,7 @@ async fn run_scene(mode: UploadMode, bytes: u64, uploads: bool) -> Outcome {
                     assert_eq!(node, A, "only the sender uploads");
                     upload = Some(status);
                 }
+                NodeEvent::LinkPqUpgraded { peer, .. } if node == C => proved_to_c.push(peer),
                 _ => {}
             }
             let settled = matches!(
@@ -206,6 +236,10 @@ async fn run_scene(mode: UploadMode, bytes: u64, uploads: bool) -> Outcome {
                     upload = Some(status);
                     continue;
                 }
+                NodeEvent::LinkPqUpgraded { peer, .. } if node == C => {
+                    proved_to_c.push(peer);
+                    continue;
+                }
                 _ => continue,
             };
             match status {
@@ -240,6 +274,7 @@ async fn run_scene(mode: UploadMode, bytes: u64, uploads: bool) -> Outcome {
         upload,
         asked,
         done,
+        proved_to_c,
     }
 }
 
@@ -252,6 +287,7 @@ async fn assert_held_and_pulled(outcome: Outcome, bytes: u64) {
         upload,
         asked,
         done,
+        ..
     } = outcome;
     assert_eq!(upload, Some(FileUploadStatus::OnNode));
     assert!(asked, "the reference reached B");
@@ -295,6 +331,7 @@ async fn assert_never_arrives(outcome: Outcome) {
         upload,
         asked,
         done,
+        ..
     } = outcome;
     assert_eq!(upload, None, "nothing went up");
     assert!(asked, "the reference reached B");
@@ -310,6 +347,40 @@ async fn assert_never_arrives(outcome: Outcome) {
 async fn a_file_held_by_the_node_reaches_the_recipient_after_the_sender_left() {
     let outcome = run_scene(UploadMode::default(), BYTES, true).await;
     assert_held_and_pulled(outcome, BYTES).await;
+}
+
+/// TASK-935 AC#1: a file left on the node goes up and comes down without the
+/// node learning either correspondent. Nobody proves a permanent address to
+/// C; the file still arrives, so its recipient is told from a stranger by
+/// something else. The control arm uploads by name (`Identify`): the same
+/// instrument sees A.
+#[tokio::test(start_paused = true)]
+async fn a_held_file_names_neither_correspondent_to_the_node() {
+    let outcome = run_scene_with(&hidden, UploadMode::default(), BYTES, true).await;
+    let a = outcome.run.nodes[A.0 as usize].dest_hash;
+    let b = outcome.run.nodes[B.0 as usize].dest_hash;
+    let proved = outcome.proved_to_c.clone();
+    assert_held_and_pulled(outcome, BYTES).await;
+    assert!(!proved.is_empty(), "scene: C saw Links upgraded");
+    assert!(!proved.contains(&a), "the sender proved itself to C");
+    assert!(!proved.contains(&b), "the recipient proved itself to C");
+
+    // Such a sender pays with no stamp, so the control's node asks none.
+    let identify = |id| {
+        let mut c = hidden(id);
+        if id == A {
+            c.propagation.upload_auth = UploadAuth::Identify;
+        }
+        c.propagation.enforce_stamps = id != C;
+        c
+    };
+    let outcome = run_scene_with(&identify, UploadMode::default(), BYTES, true).await;
+    let a = outcome.run.nodes[A.0 as usize].dest_hash;
+    assert!(
+        outcome.proved_to_c.contains(&a),
+        "control: an uploader that goes by its name proves it"
+    );
+    outcome.run.shutdown().await;
 }
 
 /// Uploads off: the same message reaches B through C, and with A gone there

@@ -7,13 +7,16 @@
 //! - **Upload** ([`on_put`]): a `min:file-put` request on a post-quantum
 //!   client Link to this node's `lxmf.propagation`, from a sender this node
 //!   admits (the allow-list and the throttle of its mail). A new file passes
-//!   the per-file limit, the disk guard and the quota, and nothing held is
-//!   evicted for it. The answer names the segment wanted next, and the
-//!   Resource that follows on the Link is taken only as that segment
-//!   ([`on_segment`]).
+//!   the per-file limit, the disk guard and the quota, then pays for its
+//!   place with a stamp (TASK-935), and nothing held is evicted for it. The
+//!   answer names the segment wanted next, and the Resource that follows on
+//!   the Link is taken only as that segment ([`on_segment`]).
 //! - **Serving**: a `min:file` request on the same kind of Link is served
-//!   from here only to the recipient the sender named, and only once the
-//!   upload is whole (`super::file_pull::serve`).
+//!   from here only to who shows the key the sender committed to, and only
+//!   once the upload is whole (`super::file_pull::serve`).
+//!
+//! TASK-935: neither side shows its address; both Links are raised under
+//! identities made for them alone.
 
 use std::io::{Seek, SeekFrom, Write};
 
@@ -35,11 +38,20 @@ pub(super) async fn on_put<T: Transport>(
     data: Option<&[u8]>,
     config: &crate::config::PropagationConfig,
     gate: &crate::propagation::PropagationGate,
+    my_propagation_dest: Option<&Destination>,
     clock: Clock,
     transport: &T,
     state: &mut NodeLoopState,
 ) {
-    let answer = put_answer(link_id, data, config, gate, clock, state);
+    let answer = put_answer(
+        link_id,
+        data,
+        config,
+        gate,
+        my_propagation_dest,
+        clock,
+        state,
+    );
     match answer {
         PutAnswer::Upload { next_segment } => info!(
             link_id = %hex::encode(link_id),
@@ -75,19 +87,18 @@ fn put_answer(
     data: Option<&[u8]>,
     config: &crate::config::PropagationConfig,
     gate: &crate::propagation::PropagationGate,
+    my_propagation_dest: Option<&Destination>,
     clock: Clock,
     state: &mut NodeLoopState,
 ) -> PutAnswer {
     let off = PutAnswer::Refused(PutRefusal::Off);
-    let vi = state.link_registry.verified_identity(&link_id);
-    let Some(uploader) = state
-        .link_registry
-        .verified_peer(&link_id)
-        .map(|p| p.address)
-    else {
+    let Some(my_node) = my_propagation_dest else {
         return off;
     };
-    if !gate.admits_sync(vi)
+    let vi = state.link_registry.verified_identity(&link_id);
+    let policy = gate.for_uploader(vi);
+    if state.link_registry.verified_peer(&link_id).is_none()
+        || !policy.admitted
         || state
             .propagation
             .propagation_throttle
@@ -103,6 +114,7 @@ fn put_answer(
         return off;
     };
     let sealed = sealed_len(req.size, req.chunk_len);
+    let now_ms = clock.unix_ms_i64();
     let held = state.store.pn_file(&req.file_id).ok().flatten();
     if held.is_none() {
         let free = state
@@ -117,21 +129,26 @@ fn put_answer(
                 crate::pn_files::PnFileRefusal::Full => PutRefusal::Full,
             });
         }
+        // Before the price: no work is asked for a place there is not.
+        let used = state.store.pn_files_bytes().unwrap_or(u64::MAX);
+        if used.saturating_add(sealed) > config.file_quota_bytes {
+            return PutAnswer::Refused(PutRefusal::Full);
+        }
+        if let Some(unpaid) = unpaid_claim(&req, &policy, gate, &my_node.hash, now_ms) {
+            return unpaid;
+        }
     }
     let request = PnFileRequest {
         file_id: req.file_id,
-        recipient: req.recipient,
-        uploader,
+        pull_commit: req.pull_commit,
+        put_commit: min_crypto::file_hold::put_commit(&req.put_key),
         size: req.size,
         chunk_len: req.chunk_len,
         sealed_len: sealed,
     };
-    let reservation = state.store.pn_file_reserve(
-        &request,
-        config.file_quota_bytes,
-        crate::pn_files::uploader_claims_bytes(config),
-        clock.unix_ms_i64(),
-    );
+    let reservation = state
+        .store
+        .pn_file_reserve(&request, config.file_quota_bytes, now_ms);
     match reservation {
         Ok(PnReservation::Upload { next_segment }) => match u32::try_from(next_segment) {
             Ok(segment) => {
@@ -150,6 +167,37 @@ fn put_answer(
             off
         }
     }
+}
+
+/// TASK-935: what a new claim that has not paid is answered; `None` when it
+/// has, or owes nothing here (stamps off, or an uploader the operator lets
+/// in unstamped, which it can be only by name).
+fn unpaid_claim(
+    req: &PutRequest,
+    policy: &crate::propagation::IngestPolicy,
+    gate: &crate::propagation::PropagationGate,
+    my_node: &[u8; ADDRESS_LEN],
+    now_ms: i64,
+) -> Option<PutAnswer> {
+    if !policy.enforce_stamps || policy.uploader_allowed_unstamped {
+        return None;
+    }
+    let cost = crate::pn_files::claim_cost(policy.stamp_cost, req.size);
+    let pay = PutAnswer::Pay {
+        cost,
+        epoch: crate::pn_files::claim_epoch(now_ms),
+    };
+    let Some(paid) = req
+        .stamp
+        .filter(|s| crate::pn_files::claim_epoch_pays(s.epoch, now_ms))
+    else {
+        return Some(pay);
+    };
+    if !gate.stamp_work().try_spend(now_ms) {
+        return Some(PutAnswer::Later);
+    }
+    let workblock = crate::stamp::stamp_workblock(&req.stamp_material(my_node, paid.epoch));
+    (!crate::stamp::stamp_valid(&paid.stamp, cost, &workblock)).then_some(pay)
 }
 
 /// How writing an uploaded segment ended.
@@ -277,6 +325,120 @@ pub(super) async fn on_segment(
 }
 
 #[cfg(test)]
+mod claim_tests {
+    use super::*;
+    use crate::file_put::PutStamp;
+    use crate::link::state::LinkTargetKind;
+    use crate::propagation::StampWorkBudget;
+
+    const LINK: [u8; min_packet::LINK_ID_LEN] = [0x4F; min_packet::LINK_ID_LEN];
+    const NOW: u64 = 1_800_000_000_000;
+
+    /// TASK-935 AC#2: a claim names no one, so what bounds the claims is the
+    /// work: until a stamp of this node's price, for this hour, is shown, the
+    /// file takes no place in the quota. An upload that goes on pays nothing
+    /// more, and only under its own key.
+    #[tokio::test(start_paused = true)]
+    async fn a_file_claim_without_a_stamp_takes_no_place() {
+        let dir = std::env::temp_dir().join(format!("min-pn-claim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = crate::node::tests::queue_rebuild_refuses_multi_file::minimal_state(
+            [0xAA; ADDRESS_LEN],
+        );
+        state.store = min_store::Store::open(dir.join("node.db"), None).unwrap();
+        state.link_registry = file_pull::link_with_proved_peer(
+            LINK,
+            LinkTargetKind::Propagation,
+            [0x3A; ADDRESS_LEN],
+        );
+        let me = PrivateIdentity::generate();
+        let my_node = Destination::single_input(&me.public(), "lxmf", &["propagation"]).unwrap();
+        let req = PutRequest {
+            file_id: [0x6B; min_crypto::file_seal::FILE_ID_LEN],
+            pull_commit: [0x6C; min_crypto::file_hold::HOLD_COMMIT_LEN],
+            put_key: [0x6D; min_crypto::file_hold::HOLD_KEY_LEN],
+            size: 1024,
+            chunk_len: FILE_CHUNK_LEN,
+            stamp: None,
+        };
+        let sealed = sealed_len(req.size, req.chunk_len);
+        let config = crate::config::PropagationConfig {
+            enabled: true,
+            stamp_cost: 4,
+            file_quota_bytes: sealed,
+            file_disk_reserve_bytes: 0,
+            ..Default::default()
+        };
+        assert!(config.enforce_stamps, "scene: the default asks for work");
+        let gate = crate::propagation::PropagationGate::from_config(&config);
+        let clock = Clock::virtual_paused(NOW);
+        let epoch = crate::pn_files::claim_epoch(clock.unix_ms_i64());
+        let mut answer = |req: &PutRequest| {
+            let data = req.encode();
+            let answer = put_answer(
+                LINK,
+                Some(&data),
+                &config,
+                &gate,
+                Some(&my_node),
+                clock,
+                &mut state,
+            );
+            (answer, state.store.pn_files_bytes().unwrap())
+        };
+        let paid = |epoch: u64, valid: bool| {
+            let workblock =
+                crate::stamp::stamp_workblock(&req.stamp_material(&my_node.hash, epoch));
+            let stamp = (0u8..=255)
+                .map(|n| [n; crate::stamp::STAMP_SIZE])
+                .find(|s| crate::stamp::stamp_valid(s, 4, &workblock) == valid)
+                .expect("one of 256 at 4 bits");
+            PutRequest {
+                stamp: Some(PutStamp { epoch, stamp }),
+                ..req
+            }
+        };
+
+        let price = (PutAnswer::Pay { cost: 4, epoch }, 0);
+        assert_eq!(answer(&req), price, "unpaid");
+        assert_eq!(answer(&paid(epoch, false)), price, "not the work asked");
+        assert_eq!(answer(&paid(epoch - 2, true)), price, "work of an old hour");
+        assert_eq!(
+            answer(&paid(epoch + 1, true)),
+            price,
+            "work for a later one"
+        );
+        *gate.stamp_work() = StampWorkBudget::new(0.001, 1.0);
+        assert_eq!(answer(&paid(epoch, true)), (PutAnswer::Later, 0));
+        *gate.stamp_work() = StampWorkBudget::default();
+
+        let place = (PutAnswer::Upload { next_segment: 0 }, sealed);
+        assert_eq!(
+            answer(&paid(epoch - 1, true)),
+            place,
+            "the hour just turned"
+        );
+        assert_eq!(answer(&req), place, "it goes on without another stamp");
+        let mut stranger = paid(epoch, true);
+        stranger.put_key[0] ^= 1;
+        assert_eq!(
+            answer(&stranger),
+            (PutAnswer::Refused(PutRefusal::Taken), sealed),
+            "another key does not take it over"
+        );
+        let mut second = req;
+        second.file_id[0] ^= 1;
+        assert_eq!(
+            answer(&second),
+            (PutAnswer::Refused(PutRefusal::Full), sealed),
+            "no price is named for a place there is not"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
 mod write_segment_tests {
     use super::*;
 
@@ -295,8 +457,8 @@ mod write_segment_tests {
         let size = u64::from(chunk_len) * (fp::SEGMENT_CHUNKS + 1);
         let held = PnFile {
             file_id: [0x63; min_crypto::file_seal::FILE_ID_LEN],
-            recipient: [1; min_identity::ADDRESS_LEN],
-            uploader: [2; min_identity::ADDRESS_LEN],
+            pull_commit: [1; min_crypto::file_hold::HOLD_COMMIT_LEN],
+            put_commit: [2; min_crypto::file_hold::HOLD_COMMIT_LEN],
             size,
             chunk_len,
             sealed_len: sealed_len(size, chunk_len),

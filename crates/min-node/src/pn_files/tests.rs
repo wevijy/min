@@ -74,6 +74,44 @@ fn free_disk_is_read_through_a_missing_directory() {
     assert!(free > 0, "a writable temp dir has room: {free}");
 }
 
+/// TASK-935: a claim costs the node's price up to 16 MiB and a bit more per
+/// doubling, so the same work buys no more quota with larger files; never
+/// over what a sender agrees to pay, unless the node's own price is.
+#[test]
+fn a_claims_price_grows_with_the_place_it_takes() {
+    for (size, cost) in [
+        (0, 10),
+        (CLAIM_BASE_BYTES, 10),
+        (CLAIM_BASE_BYTES + 1, 11),
+        (2 * CLAIM_BASE_BYTES, 11),
+        (2 * CLAIM_BASE_BYTES + 1, 12),
+        (GIB / 4, 14),
+        (GIB, 16),
+        (16 * GIB, 16),
+    ] {
+        assert_eq!(claim_cost(10, size), cost, "{size} bytes");
+    }
+    assert_eq!(claim_cost(u32::MAX, u64::MAX), u32::MAX, "no overflow");
+}
+
+/// A stamp pays in its hour and the next one, so the work may cross the
+/// turn of the hour.
+#[test]
+fn a_claims_work_is_good_for_this_hour_and_the_next() {
+    let hour = PN_FILE_STALLED.as_millis() as i64;
+    let epoch = claim_epoch(1000 * hour);
+    assert_eq!(epoch, 1000);
+    for (now, pays) in [
+        (1000 * hour - 1, false),
+        (1000 * hour, true),
+        (1002 * hour - 1, true),
+        (1002 * hour, false),
+    ] {
+        assert_eq!(claim_epoch_pays(epoch, now), pays, "{now}");
+    }
+    assert!(!claim_epoch_pays(u64::MAX, 0), "no wrap");
+}
+
 /// The defaults side by side: a file at the default per-file limit passes,
 /// one byte more does not, and the quota counts sealed bytes, so three
 /// whole files at the limit fit the default quota and a fourth does not.
