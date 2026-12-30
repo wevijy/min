@@ -38,7 +38,7 @@ says what a user or a packager would care about; the rest is in `git log`.
 
 ### Changed
 
-- A release is one APK per architecture, and the one for phones is 21 MB instead of 68: it no longer carries the emulator's half, and its libraries are compressed. A 32-bit phone, which Min does not support, is meant to refuse it at install.
+- A release is one APK per architecture, and the one for phones is 21 MB instead of 62: it no longer carries the emulator's half, and its libraries are compressed. A 32-bit phone, which Min does not support, is meant to refuse it at install.
 - The app's texts are plainer in both languages and call one thing by one name: a contact card, a node, a node that keeps messages, holding phones together.
 
 ### Security
@@ -251,7 +251,8 @@ Internal builds from 2026-12-14 on; changes since 0.0.19 (2026-10-26).
 - The service notification is one status line, without transport buttons.
 - The permanent address is no longer shown in the app; About keeps it behind
   a reveal.
-- Relaying for others no longer waits for charging; it stops below a
+- The app relays other people's messages from the first launch, and there is
+  no full off. Relaying no longer waits for charging; it stops below a
   battery threshold.
 - Faster transfers: the window follows the transport's queue and carries
   across a file's segments, grows by doubling up to the first loss, a lost
