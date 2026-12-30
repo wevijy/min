@@ -17,7 +17,9 @@ use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
 use min_node::events::FileTransferStatus;
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
-use min_store::files::{SealedFile, TransferState, UploadClaim, UploadState, FILE_READ_MAX};
+use min_store::files::{
+    SealedFile, TransferHolder, TransferState, UploadClaim, UploadState, FILE_READ_MAX,
+};
 use min_store::Store;
 use min_transport::{connect_persistent, serve};
 use tokio::sync::mpsc;
@@ -60,11 +62,16 @@ fn import(store: &Store, plain: &[u8], name: &str) -> SealedFile {
     sealed
 }
 
+/// What Alice's message gives Bob to show the node for `f`.
+fn pull_key(f: &SealedFile) -> [u8; file_hold::HOLD_KEY_LEN] {
+    file_hold::pull_key(&f.file_key, &f.file_id, &PUT_KEY)
+}
+
 /// The claim Alice's app makes for `f` when the message is written.
 fn claim(f: &SealedFile) -> UploadClaim {
     UploadClaim {
         put_key: PUT_KEY,
-        pull_commit: file_hold::pull_commit(&file_hold::pull_key(&f.file_key, &f.file_id)),
+        pull_commit: file_hold::pull_commit(&pull_key(f)),
     }
 }
 
@@ -199,11 +206,15 @@ async fn a_file_held_by_the_node_reaches_its_recipient_after_the_sender_left() {
     {
         let store_b = Store::open(&db_b, None).unwrap();
         let now = min_store::now_ms();
+        let holder = TransferHolder {
+            node: c_prop.hash,
+            pull_key: pull_key(&sent),
+        };
         assert!(store_b
             .file_record_reference(&sent, "big.bin", "application/octet-stream", now)
             .unwrap());
         assert!(store_b
-            .file_transfer_offer(&sent_id, &alice_lxmf.hash, Some(&c_prop.hash), now)
+            .file_transfer_offer(&sent_id, &alice_lxmf.hash, Some(&holder), now)
             .unwrap());
         assert!(store_b
             .file_transfer_set(&sent_id, TransferState::AskToDownload, now)

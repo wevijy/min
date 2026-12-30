@@ -238,7 +238,14 @@ fn a_queued_reference_names_the_holder_it_was_sent_with() {
     let sent = OutAttach::Reference(
         file_ref_of(&disk.store, &file_id)
             .unwrap()
-            .with_holder(Some(node)),
+            .with_holder(Some(min_lxmf::FileHolder {
+                node,
+                pull_key: min_crypto::file_hold::pull_key(
+                    &disk.store.file_key(&file_id).unwrap().unwrap(),
+                    &file_id,
+                    &[1; 32],
+                ),
+            })),
     );
     let bare = OutAttach::Reference(file_ref_of(&disk.store, &file_id).unwrap());
     assert_ne!(

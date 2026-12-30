@@ -176,8 +176,8 @@ improving on the analysis is:
   node sees the connection's address. A file left on a storage node names
   nobody either (`PN-FILE-NAMES-BOTH-CORRESPONDENTS`): it is uploaded and
   downloaded over Links raised under throwaway identities, its place is paid
-  for with a stamp, and the node hands it to whoever shows a key derived
-  from the file's own key, which travels sealed in the message. The node
+  for with a stamp, and the node hands it to whoever shows a key made
+  for this one upload, which travels sealed in the message. The node
   keeps no address and cannot open the file. It does see how big the file
   is, when it was uploaded and fetched, and from which connections: with
   direct TCP connections those can tell it which two sides exchanged it. A

@@ -293,8 +293,10 @@ struct Payment {
     stamp: Option<PutStamp>,
     /// A stamp is being worked off the loop.
     working: bool,
-    /// Stamps worked since the claim was last taken.
+    /// Stamps worked since the upload last got further than ever.
     worked: u32,
+    /// The furthest segment the node asked for.
+    furthest: u32,
 }
 
 /// The uploads in flight, by the Link that carries each.
@@ -388,8 +390,24 @@ impl FileUploads {
         Some(link)
     }
 
-    /// TASK-935: the node took the claim of `file_id`, or the upload ended:
-    /// what was paid for it is spent.
+    /// TASK-935: the node took the claim of `file_id` and wants the segment
+    /// `next`, if the file has it: the stamp is spent. The count of stamps
+    /// starts over only when the upload is further than it ever was, or a
+    /// node that takes the claim and asks a price again would be paid
+    /// without end.
+    pub fn note_taken(&mut self, file_id: &[u8; FILE_ID_LEN], next: Option<u32>) {
+        let Some(payment) = self.payments.get_mut(file_id).filter(|p| !p.working) else {
+            return;
+        };
+        payment.stamp = None;
+        if let Some(next) = next.filter(|next| *next > payment.furthest) {
+            payment.furthest = next;
+            payment.worked = 0;
+        }
+    }
+
+    /// TASK-935: the upload of `file_id` ended, and what was paid for it
+    /// with it.
     pub fn forget_payment(&mut self, file_id: &[u8; FILE_ID_LEN]) {
         if !self.is_paying(file_id) {
             self.payments.remove(file_id);

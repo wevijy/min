@@ -23,11 +23,13 @@
 //! for an offline recipient is version [`FILE_REF_VER_FLAGS`]: the version 1
 //! fields, then
 //! ```text
-//! | flags (1) | [duration_ms (4, BE) | len(image) (2, BE) | image] | [holder (24)]
+//! | flags (1) | [duration_ms (4, BE) | len(image) (2, BE) | image] | [node (24) | pull_key (32)]
 //! ```
 //! where flag [`FLAG_PREVIEW`] carries the bracketed preview and
-//! [`FLAG_HOLDER`] the node's address. Version 3 always names a holder; a
-//! reference without one stays version 1 or 2, byte for byte.
+//! [`FLAG_HOLDER`] the [`FileHolder`]: the node's address and what the node
+//! is shown for the file (TASK-935). Version 4 always names a holder; a
+//! reference without one stays version 1 or 2, byte for byte. Version 3 named
+//! the node without a pull key; no node serves such a file, and it is refused.
 
 #[allow(unused_imports)]
 use crate::*;
@@ -39,13 +41,17 @@ pub const FILE_REF_VER: u8 = 1;
 pub const FILE_REF_VER_PREVIEW: u8 = 2;
 
 /// TASK-336: version byte of a value with a flags byte; it names a holder.
-pub const FILE_REF_VER_FLAGS: u8 = 3;
+pub const FILE_REF_VER_FLAGS: u8 = 4;
 
-/// TASK-336: a version 3 flag — a preview follows the flags.
+/// TASK-336: a version 4 flag — a preview follows the flags.
 pub const FLAG_PREVIEW: u8 = 0x01;
 
-/// TASK-336: a version 3 flag — the holder's address closes the value.
+/// TASK-336: a version 4 flag — the holder closes the value.
 pub const FLAG_HOLDER: u8 = 0x02;
+
+/// TASK-935: length of the key a holder serves the file for, in bytes
+/// (`min_crypto::file_hold::HOLD_KEY_LEN`).
+pub const FILE_REF_PULL_KEY_LEN: usize = 32;
 
 /// TASK-335: largest preview image, in bytes. A bubble thumbnail aims at
 /// about 1 KB; the cap leaves room above WebP's ~570 B floor on Android.
@@ -112,6 +118,16 @@ impl FilePreview {
     }
 }
 
+/// TASK-336: the propagation node that holds the file while the sender is
+/// away, and what it serves the file for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FileHolder {
+    /// The node, by its propagation address.
+    pub node: [u8; DESTINATION_LEN],
+    /// TASK-935: the key this reference's recipient shows the node.
+    pub pull_key: [u8; FILE_REF_PULL_KEY_LEN],
+}
+
 /// A reference to a sealed file. Built only through [`FileRef::new`] or
 /// [`FileRef::decode`], so every value in hand encodes.
 #[derive(Clone, PartialEq, Eq)]
@@ -123,7 +139,7 @@ pub struct FileRef {
     name: String,
     mime: String,
     preview: Option<FilePreview>,
-    holder: Option<[u8; DESTINATION_LEN]>,
+    holder: Option<FileHolder>,
 }
 
 /// Why a reference cannot be built. Each names the field that broke.
@@ -210,14 +226,14 @@ impl FileRef {
 
     /// TASK-336: the same reference naming `holder`, the propagation node
     /// the sender uploads the file to for an offline recipient.
-    pub fn with_holder(mut self, holder: Option<[u8; DESTINATION_LEN]>) -> Self {
+    pub fn with_holder(mut self, holder: Option<FileHolder>) -> Self {
         self.holder = holder;
         self
     }
 
     /// TASK-336: the propagation node that holds the file while the sender
-    /// is away, by its propagation address; `None` when the sender named none.
-    pub fn holder(&self) -> Option<&[u8; DESTINATION_LEN]> {
+    /// is away; `None` when the sender named none.
+    pub fn holder(&self) -> Option<&FileHolder> {
         self.holder.as_ref()
     }
 
@@ -294,18 +310,22 @@ impl FileRef {
             out.extend_from_slice(&preview.image);
         }
         if let Some(holder) = &self.holder {
-            out.extend_from_slice(holder);
+            out.extend_from_slice(&holder.node);
+            out.extend_from_slice(&holder.pull_key);
         }
         out
     }
 
     /// Parse a `min:file` value. `None` for another version, a chunk length
     /// other than [`FILE_REF_CHUNK_LEN`], any field [`FileRef::new`] or
-    /// [`FilePreview::new`] would refuse, version 3 flags without
+    /// [`FilePreview::new`] would refuse, version 4 flags without
     /// [`FLAG_HOLDER`] or with an unknown bit, or trailing bytes.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let (&ver, rest) = bytes.split_first()?;
-        if !(FILE_REF_VER..=FILE_REF_VER_FLAGS).contains(&ver) {
+        if !matches!(
+            ver,
+            FILE_REF_VER | FILE_REF_VER_PREVIEW | FILE_REF_VER_FLAGS
+        ) {
             return None;
         }
         let (file_id, rest) = rest.split_first_chunk::<FILE_REF_ID_LEN>()?;
@@ -342,8 +362,13 @@ impl FileRef {
             (None, rest)
         };
         let (holder, rest) = if flags & FLAG_HOLDER != 0 {
-            let (holder, rest) = rest.split_first_chunk::<DESTINATION_LEN>()?;
-            (Some(*holder), rest)
+            let (node, rest) = rest.split_first_chunk::<DESTINATION_LEN>()?;
+            let (pull_key, rest) = rest.split_first_chunk::<FILE_REF_PULL_KEY_LEN>()?;
+            let holder = FileHolder {
+                node: *node,
+                pull_key: *pull_key,
+            };
+            (Some(holder), rest)
         } else {
             (None, rest)
         };
@@ -372,7 +397,8 @@ pub const MAX_FILE_REF_BYTES: u64 = (FILE_REF_FIXED_LEN
     + 4
     + 2
     + MAX_FILE_REF_PREVIEW_BYTES
-    + DESTINATION_LEN) as u64;
+    + DESTINATION_LEN
+    + FILE_REF_PULL_KEY_LEN) as u64;
 
 /// `fields[0xFD]["min:file"]`: a capped `bin`, then [`FileRef::decode`].
 pub(crate) fn parse_file_ref_slice(bytes: &[u8]) -> Option<FileRef> {
@@ -390,6 +416,16 @@ impl std::fmt::Debug for FilePreview {
         f.debug_struct("FilePreview")
             .field("duration_ms", &self.duration_ms)
             .field("image_len", &self.image.len())
+            .finish()
+    }
+}
+
+/// The key stays out of logs.
+impl std::fmt::Debug for FileHolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileHolder")
+            .field("node", &self.node)
+            .field("pull_key", &"<redacted>")
             .finish()
     }
 }

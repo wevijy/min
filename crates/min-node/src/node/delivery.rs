@@ -769,12 +769,11 @@ pub(super) fn queued_attach(
         _ => None,
     };
     if let Some(file_id) = &row.file_id {
+        let file = file_ref_of(store, file_id)?;
         // TASK-336: the holder the reference named when it was sent.
-        let holder = store
-            .file_upload_holder(file_id, &row.dest_hash)
+        let holder = super::file_put::recorded_holder(&file, &row.dest_hash, store)
             .map_err(|_| SendFailReason::FileUnreadable)?;
-        return file_ref_of(store, file_id)
-            .map(|file| OutAttach::Reference(file.with_holder(holder)));
+        return Ok(OutAttach::Reference(file.with_holder(holder)));
     }
     match (row.voice, file) {
         (true, Some(note)) => Ok(OutAttach::Voice(note)),

@@ -611,10 +611,11 @@ only for a file in a message it sent to that address and has not deleted
 **A file can wait on a propagation node** (`min_node::file_put`,
 `pn_files`). The sender uploads the sealed file on the path `min:file-put`;
 the node never has the key. It is told no address either (TASK-935): both
-Links are raised under throwaway identities, and the message's file key
-stands for the correspondents. The recipient shows a pull key derived from
-it, which the node checks against the commitment the sender left
-(`min_crypto::file_hold`); the sender resumes an upload by a random put key.
+Links are raised under throwaway identities, and two keys stand for the
+correspondents. The recipient shows a pull key that came in the message
+beside the node's address, and the node checks it against the commitment the
+sender left (`min_crypto::file_hold`); the same file sent to somebody else
+carries no such key. The sender resumes an upload by a random put key.
 A new upload pays for its place with a stamp worked over the claim, the node
 and the hour; the price is the node's price of an envelope, a bit more per
 doubling past 16 MiB (`pn_files::claim_cost`). The node keeps a file for

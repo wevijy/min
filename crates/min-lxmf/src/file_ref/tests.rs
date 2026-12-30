@@ -54,7 +54,7 @@ fn the_longest_value_is_the_cap() {
         u32::MAX,
         vec![7; MAX_FILE_REF_PREVIEW_BYTES],
     ))
-    .with_holder(Some([9; DESTINATION_LEN]));
+    .with_holder(Some(HOLDER));
     let value = longest.encode();
     assert_eq!(value.len() as u64, MAX_FILE_REF_BYTES);
     assert_eq!(FileRef::decode(&value), Some(longest));
@@ -457,20 +457,26 @@ fn an_undecodable_reference_is_a_counted_loss() {
 }
 
 const NODE: [u8; DESTINATION_LEN] = [0x77; DESTINATION_LEN];
+const PULL_KEY: [u8; FILE_REF_PULL_KEY_LEN] = [0x78; FILE_REF_PULL_KEY_LEN];
+const HOLDER: FileHolder = FileHolder {
+    node: NODE,
+    pull_key: PULL_KEY,
+};
 
 #[test]
-fn a_holder_makes_version_3_with_its_flags_and_address_last() {
+fn a_holder_makes_version_4_with_its_flags_address_and_key_last() {
     let bare = sample().encode();
-    let held = sample().with_holder(Some(NODE));
+    let held = sample().with_holder(Some(HOLDER));
     let mut want = bare.clone();
     want[0] = FILE_REF_VER_FLAGS;
     want.push(FLAG_HOLDER);
     want.extend_from_slice(&NODE);
+    want.extend_from_slice(&PULL_KEY);
     assert_eq!(held.encode(), want);
     assert_eq!(FileRef::decode(&want), Some(held.clone()));
-    assert_eq!(FileRef::decode(&want).unwrap().holder(), Some(&NODE));
+    assert_eq!(FileRef::decode(&want).unwrap().holder(), Some(&HOLDER));
 
-    let both = with_preview().with_holder(Some(NODE));
+    let both = with_preview().with_holder(Some(HOLDER));
     let mut want = bare;
     want[0] = FILE_REF_VER_FLAGS;
     want.push(FLAG_HOLDER | FLAG_PREVIEW);
@@ -478,6 +484,7 @@ fn a_holder_makes_version_3_with_its_flags_and_address_last() {
     want.extend_from_slice(&900u16.to_be_bytes());
     want.extend_from_slice(&[0x5A; 900]);
     want.extend_from_slice(&NODE);
+    want.extend_from_slice(&PULL_KEY);
     assert_eq!(both.encode(), want);
     assert_eq!(FileRef::decode(&want), Some(both));
     assert_eq!(
@@ -487,9 +494,9 @@ fn a_holder_makes_version_3_with_its_flags_and_address_last() {
 }
 
 #[test]
-fn version_3_flags_without_a_holder_or_with_a_stray_bit_are_refused() {
-    let held = sample().with_holder(Some(NODE)).encode();
-    let flags_at = held.len() - DESTINATION_LEN - 1;
+fn version_4_flags_without_a_holder_or_with_a_stray_bit_are_refused() {
+    let held = sample().with_holder(Some(HOLDER)).encode();
+    let flags_at = held.len() - DESTINATION_LEN - FILE_REF_PULL_KEY_LEN - 1;
     let mut refused = 0;
     for flags in [0, FLAG_PREVIEW, FLAG_HOLDER | 0x04, FLAG_HOLDER | 0x80] {
         let mut value = held.clone();
@@ -501,15 +508,31 @@ fn version_3_flags_without_a_holder_or_with_a_stray_bit_are_refused() {
     for len in 0..held.len() {
         assert_eq!(FileRef::decode(&held[..len]), None, "cut at {len}");
     }
-    let mut longer = held;
+    let mut longer = held.clone();
     longer.push(0);
     assert_eq!(FileRef::decode(&longer), None);
+    // Version 3 ended with the node's address and named no key.
+    let mut keyless = held;
+    keyless[0] = 3;
+    keyless.truncate(keyless.len() - FILE_REF_PULL_KEY_LEN);
+    assert_eq!(FileRef::decode(&keyless), None, "version 3");
+}
+
+/// TASK-935: neither key of a reference gets into a log line.
+#[test]
+fn the_keys_stay_out_of_debug() {
+    let shown = format!("{:?}", sample().with_holder(Some(HOLDER)));
+    assert!(shown.contains("FileHolder"), "control: {shown}");
+    for key in [0x22u8, PULL_KEY[0]] {
+        let bytes = format!("{key}, {key}, {key}");
+        assert!(!shown.contains(&bytes), "{key:#x} in {shown}");
+    }
 }
 
 #[test]
 fn a_holder_goes_through_a_signed_message_and_back() {
     let alice = PrivateIdentity::generate();
-    let sent = with_preview().with_holder(Some(NODE));
+    let sent = with_preview().with_holder(Some(HOLDER));
     let wire = build_with_attach(
         &alice,
         DEST,

@@ -819,6 +819,14 @@ pub(crate) fn insert_with_file_reference(
     (file_id, inserted)
 }
 
+/// The storage node a reference names, as the row of its pull keeps it.
+pub(crate) fn transfer_holder(holder: &min_lxmf::FileHolder) -> min_store::files::TransferHolder {
+    min_store::files::TransferHolder {
+        node: holder.node,
+        pull_key: holder.pull_key,
+    }
+}
+
 /// TASK-332: record the file a verified message refers to, before its
 /// inbox row names it. `None` when the message refers to none, or when the
 /// store refuses: a different file already holds the id (the reference is
@@ -853,9 +861,11 @@ fn record_file_reference(
                     warn!(error = %e, "TASK-335: preview of a referenced file not recorded");
                 }
             }
+            let holder = file.holder().map(transfer_holder);
             // TASK-333: the pull starts as offered by the message's sender;
             // the download policy decides at the next tick.
-            if let Err(e) = store.file_transfer_offer(&sealed.file_id, peer, file.holder(), now_ms)
+            if let Err(e) =
+                store.file_transfer_offer(&sealed.file_id, peer, holder.as_ref(), now_ms)
             {
                 warn!(error = %e, "TASK-333: pull of a referenced file not recorded");
             }
@@ -897,20 +907,21 @@ fn take_up_locked_pull(
         return;
     };
     let file_id = file.file_id();
+    let holder = file.holder().map(transfer_holder);
     let (size, chunk_len) = (file.size(), file.chunk_len());
     let sealed = min_store::files::sealed_file_path(&dir, file_id);
     let taken = if sealed.exists() {
         let chunks = min_crypto::file_seal::chunk_count(size, chunk_len);
         if !held_chunks_open(&sealed, file, chunks) {
             drop_foreign_bytes(&sealed, file_id);
-            if let Err(e) = store.file_transfer_offer(file_id, peer, file.holder(), now_ms) {
+            if let Err(e) = store.file_transfer_offer(file_id, peer, holder.as_ref(), now_ms) {
                 warn!(error = %e, "TASK-333: pull of a referenced file not recorded");
             }
             return;
         }
         let segments = crate::file_pull::segment_count(size, chunk_len);
         store
-            .file_transfer_record_done(file_id, peer, file.holder(), segments, now_ms)
+            .file_transfer_record_done(file_id, peer, holder.as_ref(), segments, now_ms)
             .map(|done| done.then_some(segments))
     } else {
         let partial = min_store::files::pulling_file_path(&dir, file_id);

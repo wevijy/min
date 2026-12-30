@@ -321,17 +321,24 @@ async fn measure_holder_pull() {
 /// turns to the holder: two LinkRequests, one proof, setup 10.95 s from
 /// B's first word of the file to R1's first part. After: one LinkRequest,
 /// answered, and setup within [`SETUP_BOUND_MS`].
+///
+/// The median of five seeds, not one seed: BLE loses packets, and a lost one
+/// costs a pull seconds whatever it asks (24 seeds, before and after TASK-935:
+/// the median is 723 ms, 2 to 5 of them over the bound). The defect puts
+/// every seed over it.
 #[tokio::test(start_paused = true)]
 async fn the_first_pull_of_a_held_file_goes_to_its_holder() {
-    let o = run_scene(64 * KIB, 1).await;
-    assert!(o.done_ms.is_some(), "the file arrived: {o:?}");
-    assert_eq!(
-        (o.pull_link_requests.len(), o.pull_link_proofs.len()),
-        (1, 1),
-        "one pull Link, answered: {o:?}"
-    );
-    let setup = o.setup_ms().expect("a part reached the air");
-    assert!(setup <= SETUP_BOUND_MS, "setup {setup} ms: {o:?}");
+    let mut setups = Vec::new();
+    let mut one_link = 0;
+    for seed in 1..=5 {
+        let o = run_scene(64 * KIB, seed).await;
+        assert!(o.done_ms.is_some(), "seed {seed}: the file arrived: {o:?}");
+        setups.push(o.setup_ms().expect("a part reached the air"));
+        one_link += usize::from((o.pull_link_requests.len(), o.pull_link_proofs.len()) == (1, 1));
+    }
+    assert!(one_link >= 3, "one pull Link, answered: {one_link} of 5");
+    setups.sort_unstable();
+    assert!(setups[2] <= SETUP_BOUND_MS, "setups {setups:?} ms");
 }
 
 /// The setup of the direct `mixed` row of `transfer_speed_sim.rs` (64 KiB,

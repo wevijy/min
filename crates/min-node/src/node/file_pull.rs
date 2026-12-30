@@ -554,19 +554,8 @@ pub(super) async fn start_pulls<T: Transport>(
         if !may_download(&t, None, now_ms, events_tx, state) {
             continue;
         }
-        let source = t.holder.filter(|_| from_holder).unwrap_or(t.peer);
-        // TASK-935: read before the Link: without it there is nothing to ask
-        // the holder with, and the next try goes to the sender.
-        let hold_key = match from_holder.then(|| pull_key(me, &t.file_id, state)) {
-            None => None,
-            Some(Ok(key)) => Some(fp::PullKey(file_hold::pull_key(&key, &t.file_id))),
-            Some(Err(error)) => {
-                warn!(%error, "TASK-935: no key to show the holder");
-                state.file_pulls.note_failed(t.file_id, true, now);
-                note_waiting(events_tx, t.file_id);
-                continue;
-            }
-        };
+        let holder = t.holder.filter(|_| from_holder);
+        let source = holder.map_or(t.peer, |h| h.node);
         let leg = crate::client_channel::ClientLeg::FilePull {
             peer: source,
             file_id: t.file_id,
@@ -599,7 +588,8 @@ pub(super) async fn start_pulls<T: Transport>(
                 state
                     .file_pulls
                     .note_opened(link_id, t.file_id, shape, source, from_holder, now);
-                if let Some(key) = hold_key {
+                if let Some(holder) = holder {
+                    let key = fp::PullKey(holder.pull_key);
                     state.file_pulls.note_pull_key(&link_id, key);
                 }
                 // TASK-420: every try is told — the tap's, the automatic
@@ -729,7 +719,7 @@ fn hold_locked_ref(
         slow_accepted: false,
         size,
         chunk_len,
-        holder: reference.holder().copied(),
+        holder: reference.holder().map(crate::handlers::transfer_holder),
     };
     info!(
         file_id = %hex::encode(file_id),

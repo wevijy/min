@@ -712,6 +712,50 @@ fn migrate_v84_to_v85_forgets_who_sent_a_held_file_to_whom() {
     let _ = std::fs::remove_file(&tmp);
 }
 
+/// TASK-935: a pull recorded before v86 names a node and nothing to show it:
+/// the node is forgotten and the file comes from the sender. The pull itself
+/// stays where it stood.
+#[test]
+fn migrate_v85_to_v86_sends_an_old_pull_to_the_sender() {
+    let tmp = tempdir_path();
+    let _ = std::fs::remove_file(&tmp);
+    let (id, peer) = ([1u8; 32], [0xA1u8; 24]);
+    {
+        let conn = Connection::open(&tmp).unwrap();
+        Store::configure(&conn).unwrap();
+        conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+            .unwrap();
+        for &(n, sql) in MIGRATIONS.iter().filter(|&&(n, _)| n <= 85) {
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                rusqlite::params![n],
+            )
+            .unwrap();
+        }
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        conn.execute(
+            "INSERT INTO file_transfers (file_id, peer, state, next_segment, updated_at_ms, \
+             holder) VALUES (?1, ?2, 2, 5, 1, ?3)",
+            rusqlite::params![&id[..], &peer[..], &[0x9Au8; 24][..]],
+        )
+        .unwrap();
+    }
+    let store = Store::open(&tmp, None).expect("re-open after v85");
+    let row: (i64, i64, bool, bool) = store
+        .conn
+        .query_row(
+            "SELECT state, next_segment, holder IS NULL, pull_key IS NULL \
+             FROM file_transfers WHERE file_id = ?1",
+            rusqlite::params![&id[..]],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(row, (2, 5, true, true));
+    drop(store);
+    let _ = std::fs::remove_file(&tmp);
+}
+
 /// TASK-426: a voice note of ours sent before v60 had no way to be reported
 /// heard; NULL would put the "not heard" dot on every old voice of the
 /// history. Unknown is not "not heard": the migration marks the old ones,

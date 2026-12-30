@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
+use min_crypto::file_hold::HOLD_KEY_LEN;
 use min_crypto::file_seal::FILE_ID_LEN;
 use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
@@ -78,10 +79,27 @@ pub struct FileTransfer {
     pub size: u64,
     /// Plaintext chunk length of the file.
     pub chunk_len: u32,
-    /// TASK-336: the propagation node the sender named to hold the file,
-    /// by its propagation address; a pull the sender cannot answer goes
-    /// there.
-    pub holder: Option<[u8; ADDRESS_LEN]>,
+    /// TASK-336: the propagation node the sender named to hold the file; a
+    /// pull the sender cannot answer goes there.
+    pub holder: Option<TransferHolder>,
+}
+
+/// TASK-336: the node that holds the file of a pull.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct TransferHolder {
+    /// The node, by its propagation address.
+    pub node: [u8; ADDRESS_LEN],
+    /// TASK-935: what the node serves the file for.
+    pub pull_key: [u8; HOLD_KEY_LEN],
+}
+
+/// The key stays out of logs.
+impl std::fmt::Debug for TransferHolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TransferHolder")
+            .field("node", &self.node)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The sealed file `file_id` in `dir`, once complete.
@@ -95,10 +113,21 @@ pub fn pulling_file_path(dir: &Path, file_id: &[u8; FILE_ID_LEN]) -> PathBuf {
 }
 
 const TRANSFER_COLS: &str = "t.file_id, t.peer, t.state, t.next_segment, t.slow_accepted, \
-     f.size, f.chunk_len, t.holder FROM file_transfers t JOIN files f ON f.file_id = t.file_id";
+     f.size, f.chunk_len, t.holder, t.pull_key \
+     FROM file_transfers t JOIN files f ON f.file_id = t.file_id";
 
 /// A `file_transfers` row as SQLite gives it, before [`decode`] checks it.
-type TransferRow = (Vec<u8>, Vec<u8>, i64, i64, bool, i64, u32, Option<Vec<u8>>);
+type TransferRow = (
+    Vec<u8>,
+    Vec<u8>,
+    i64,
+    i64,
+    bool,
+    i64,
+    u32,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+);
 
 fn transfer_of(r: &rusqlite::Row) -> rusqlite::Result<TransferRow> {
     Ok((
@@ -110,11 +139,25 @@ fn transfer_of(r: &rusqlite::Row) -> rusqlite::Result<TransferRow> {
         r.get(5)?,
         r.get(6)?,
         r.get(7)?,
+        r.get(8)?,
     ))
 }
 
 fn decode(row: TransferRow) -> Result<FileTransfer> {
-    let (file_id, peer, state, next_segment, slow_accepted, size, chunk_len, holder) = row;
+    let (file_id, peer, state, next_segment, slow_accepted, size, chunk_len, node, pull_key) = row;
+    let holder = match (node, pull_key) {
+        (Some(node), Some(pull_key)) => Some(TransferHolder {
+            node: node
+                .as_slice()
+                .try_into()
+                .map_err(|_| corrupt("file_transfers.holder width"))?,
+            pull_key: pull_key
+                .as_slice()
+                .try_into()
+                .map_err(|_| corrupt("file_transfers.pull_key width"))?,
+        }),
+        _ => None,
+    };
     Ok(FileTransfer {
         file_id: file_id
             .as_slice()
@@ -129,10 +172,7 @@ fn decode(row: TransferRow) -> Result<FileTransfer> {
         slow_accepted,
         size: size as u64,
         chunk_len,
-        holder: holder
-            .map(|h| h.as_slice().try_into())
-            .transpose()
-            .map_err(|_| corrupt("file_transfers.holder width"))?,
+        holder,
     })
 }
 
@@ -147,7 +187,7 @@ impl Store {
         &self,
         file_id: &[u8; FILE_ID_LEN],
         peer: &[u8; ADDRESS_LEN],
-        holder: Option<&[u8; ADDRESS_LEN]>,
+        holder: Option<&TransferHolder>,
         now_ms: i64,
     ) -> Result<bool> {
         if let Ok(dir) = self.files_dir() {
@@ -156,14 +196,16 @@ impl Store {
             }
         }
         let inserted = self.conn.execute(
-            "INSERT OR IGNORE INTO file_transfers (file_id, peer, state, updated_at_ms, holder) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR IGNORE INTO file_transfers \
+             (file_id, peer, state, updated_at_ms, holder, pull_key) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 &file_id[..],
                 &peer[..],
                 TransferState::Offered.code(),
                 now_ms,
-                holder.map(|h| &h[..])
+                holder.map(|h| &h.node[..]),
+                holder.map(|h| &h.pull_key[..])
             ],
         )?;
         if inserted == 1 {
@@ -187,21 +229,22 @@ impl Store {
         &self,
         file_id: &[u8; FILE_ID_LEN],
         peer: &[u8; ADDRESS_LEN],
-        holder: Option<&[u8; ADDRESS_LEN]>,
+        holder: Option<&TransferHolder>,
         segments: u64,
         now_ms: i64,
     ) -> Result<bool> {
         let inserted = self.conn.execute(
             "INSERT OR IGNORE INTO file_transfers \
-             (file_id, peer, state, next_segment, updated_at_ms, holder) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+             (file_id, peer, state, next_segment, updated_at_ms, holder, pull_key) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 &file_id[..],
                 &peer[..],
                 TransferState::Done.code(),
                 segments as i64,
                 now_ms,
-                holder.map(|h| &h[..])
+                holder.map(|h| &h.node[..]),
+                holder.map(|h| &h.pull_key[..])
             ],
         )?;
         Ok(inserted == 1)

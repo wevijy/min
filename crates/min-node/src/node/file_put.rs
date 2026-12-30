@@ -34,6 +34,32 @@ use min_store::files::{sealed_file_path, FileUpload, UploadClaim, UploadState};
 
 type FileId = [u8; FILE_ID_LEN];
 
+/// The holder the reference to `file`, sent to `recipient`, was recorded
+/// with; `None` when it names none. TASK-935: the pull key comes from the
+/// claim's put key, so only this recipient's message carries it.
+pub(super) fn recorded_holder(
+    file: &min_lxmf::FileRef,
+    recipient: &[u8; ADDRESS_LEN],
+    store: &min_store::Store,
+) -> min_store::Result<Option<min_lxmf::FileHolder>> {
+    let row = store.file_upload(file.file_id())?;
+    Ok(row
+        .filter(|row| row.recipient == *recipient)
+        .and_then(|row| Some(holder_with(file, row.node, &row.claim?.put_key))))
+}
+
+/// `node` as the holder of `file`, uploaded under `put_key`.
+fn holder_with(
+    file: &min_lxmf::FileRef,
+    node: [u8; ADDRESS_LEN],
+    put_key: &[u8; file_hold::HOLD_KEY_LEN],
+) -> min_lxmf::FileHolder {
+    min_lxmf::FileHolder {
+        node,
+        pull_key: file_hold::pull_key(file.file_key(), file.file_id(), put_key),
+    }
+}
+
 /// The propagation node a reference to `file`, sent to `recipient`, names
 /// as its holder, recorded so that a queued copy names the same one and
 /// keeps its bytes. One already named for this recipient stays. Otherwise:
@@ -46,10 +72,10 @@ pub(super) fn holder_for(
     propagation_cfg: &crate::config::PropagationConfig,
     clock: Clock,
     state: &NodeLoopState,
-) -> Option<[u8; ADDRESS_LEN]> {
+) -> Option<min_lxmf::FileHolder> {
     let file_id = file.file_id();
-    if let Ok(Some(node)) = state.store.file_upload_holder(file_id, recipient) {
-        return Some(node);
+    if let Ok(Some(holder)) = recorded_holder(file, recipient, &state.store) {
+        return Some(holder);
     }
     if state.device.file_limits.upload == UploadMode::Never {
         return None;
@@ -65,15 +91,17 @@ pub(super) fn holder_for(
     if card.max_file_bytes == 0 || file.size() > card.max_file_bytes {
         return None;
     }
+    let put_key = rand::random();
+    let holder = holder_with(file, node, &put_key);
     let claim = UploadClaim {
-        put_key: rand::random(),
-        pull_commit: file_hold::pull_commit(&file_hold::pull_key(file.file_key(), file_id)),
+        put_key,
+        pull_commit: file_hold::pull_commit(&holder.pull_key),
     };
     match state
         .store
         .file_upload_add(file_id, recipient, &node, &claim, clock.unix_ms_i64())
     {
-        Ok(true) => Some(node),
+        Ok(true) => Some(holder),
         // Named for another recipient: the node holds it only for that one.
         Ok(false) => None,
         Err(e) => {
@@ -398,8 +426,14 @@ pub(super) async fn on_response<T: Transport>(
     };
     let settled = match body.and_then(PutAnswer::decode) {
         Some(PutAnswer::Upload { next_segment }) => {
-            state.file_uploads.forget_payment(&file_id);
-            if let Ok(Some(info)) = state.store.file_info(&file_id) {
+            let info = state.store.file_info(&file_id).ok().flatten();
+            // A segment past the file is not one the node could want.
+            let wanted = info.as_ref().and_then(|info| {
+                fp::segment_bytes(info.size, info.chunk_len, next_segment.into())
+                    .map(|_| next_segment)
+            });
+            state.file_uploads.note_taken(&file_id, wanted);
+            if let Some(info) = info {
                 emit(
                     events_tx,
                     NodeEvent::FileUpload {

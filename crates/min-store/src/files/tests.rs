@@ -600,13 +600,16 @@ fn a_pull_is_offered_once_and_reads_back_with_its_file() {
     store
         .file_record_reference(&kept, "kept.bin", "application/octet-stream", NOW)
         .unwrap();
-    let node = [0x9A; ADDRESS_LEN];
+    let holder = TransferHolder {
+        node: [0x9A; ADDRESS_LEN],
+        pull_key: [0x9C; min_crypto::file_hold::HOLD_KEY_LEN],
+    };
     assert!(store
-        .file_transfer_offer(&kept.file_id, &PEER, Some(&node), NOW)
+        .file_transfer_offer(&kept.file_id, &PEER, Some(&holder), NOW)
         .unwrap());
     assert_eq!(
         store.file_transfer(&kept.file_id).unwrap().unwrap().holder,
-        Some(node)
+        Some(holder)
     );
     let own = scene.import(&plaintext(10), "own");
     assert!(

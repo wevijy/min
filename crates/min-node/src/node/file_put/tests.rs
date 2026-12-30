@@ -77,6 +77,10 @@ impl Scene {
     }
 
     fn holder(&mut self, recipient: [u8; ADDRESS_LEN]) -> Option<[u8; ADDRESS_LEN]> {
+        self.held(recipient).map(|h| h.node)
+    }
+
+    fn held(&mut self, recipient: [u8; ADDRESS_LEN]) -> Option<min_lxmf::FileHolder> {
         let file =
             min_lxmf::FileRef::new(ID, KEY, [2; 32], SIZE, "f.bin", "application/octet-stream")
                 .unwrap();
@@ -134,15 +138,14 @@ fn the_holder_is_the_node_whose_card_takes_the_file() {
     let mut s = Scene::new(Some(4 * MIB));
     assert_eq!(s.holder(BOB), Some(s.node));
     assert_eq!(s.upload_state(), Some(UploadState::Waiting));
-    // TASK-935: what the node will be shown opens the file's own pull key.
+    // TASK-935: the node serves the file for the key in Bob's reference.
     let claim = |s: &Scene| s.state.store.file_upload(&ID).unwrap().unwrap().claim;
     let named = claim(&s).expect("the claim has its keys");
-    assert_eq!(
-        named.pull_commit,
-        file_hold::pull_commit(&file_hold::pull_key(&KEY, &ID))
-    );
-    assert_eq!(s.holder(BOB), Some(s.node), "the same one again");
-    assert!(claim(&s) == Some(named), "under the same keys");
+    let bobs = s.held(BOB).expect("the same one again");
+    assert_eq!(bobs.node, s.node);
+    assert_eq!(named.pull_commit, file_hold::pull_commit(&bobs.pull_key));
+    assert!(s.held(BOB) == Some(bobs), "and the same key");
+    assert!(claim(&s) == Some(named), "under the same claim");
     assert_eq!(s.holder(CAROL), None, "held for Bob only");
 
     for (max, why) in [
@@ -288,4 +291,54 @@ async fn a_price_named_twice_is_worked_once() {
     cancel(ID, Clock::default(), &s.sink, &mut s.state);
     assert_eq!(finish_stamps(&mut s, &my_dest).await, 1);
     assert_eq!(s.state.file_uploads.stamp_of(&ID), None);
+}
+
+/// TASK-935 (review of `f95f4558e`): a node that says "upload" and then asks
+/// a price again is not paid without end: its stamps are counted until the
+/// upload gets further than it ever was, and a segment past the file is no
+/// progress. Control: progress renews the count, so a claim that lapsed on a
+/// long upload is paid for again.
+#[tokio::test]
+async fn a_node_that_asks_again_after_taking_is_not_paid_without_end() {
+    let me = PrivateIdentity::generate();
+    let my_dest =
+        min_identity::Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+    let link = [0x12; min_packet::LINK_ID_LEN];
+    let past = u32::MAX - 20;
+    for (taken_at, paid, end) in [
+        (vec![0; 12], 3, UploadState::Refused),
+        ((past..past + 12).collect(), 3, UploadState::Refused),
+        (vec![0, 0, 1, 1, 1, 0, 1, 0, 1, 0], 6, UploadState::Refused),
+        (vec![0, 0, 1, 1, 2, 2], 6, UploadState::Pending),
+    ] {
+        let mut s = Scene::new(Some(4 * MIB));
+        s.holder(BOB).unwrap();
+        start(ID, Clock::default(), &s.sink, &mut s.state);
+        let mut worked = 0;
+        for next_segment in taken_at.clone() {
+            // A refused upload has no Link for another answer.
+            if s.upload_state() != Some(UploadState::Pending) {
+                break;
+            }
+            for answer in [
+                PutAnswer::Pay { cost: 1, epoch: 7 },
+                PutAnswer::Upload { next_segment },
+            ] {
+                let now = tokio::time::Instant::now();
+                s.state.file_uploads.note_opened(link, ID, s.node, now);
+                on_response(
+                    link,
+                    Some(&answer.encode()),
+                    Clock::default(),
+                    &SilentTransport,
+                    &s.sink,
+                    &mut s.state,
+                )
+                .await;
+                worked += finish_stamps(&mut s, &my_dest).await;
+            }
+        }
+        assert_eq!(worked, paid, "stamps, taken at {taken_at:?}");
+        assert_eq!(s.upload_state(), Some(end), "taken at {taken_at:?}");
+    }
 }
