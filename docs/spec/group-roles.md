@@ -1,11 +1,12 @@
 # Group roles and authorization over MLS
 
-Status: describes the code as implemented. Normative words (MUST, MUST NOT,
-SHOULD, MAY) follow RFC 2119.
+Status: describes the code as implemented. The app hides groups and channels
+for now; the code below is in the core and is tested. Normative words (MUST,
+MUST NOT, SHOULD, MAY) follow RFC 2119.
 
 ## 1. Purpose and scope
 
-MLS (RFC 9420, implemented here by `openmls` 0.9) authenticates members but
+MLS (RFC 9420, implemented here by `openmls` 0.10) authenticates members but
 does not decide who may add, remove or promote whom; RFC 9750 leaves
 authorization to the application. This document specifies how Min builds that
 layer:
@@ -418,10 +419,10 @@ exactly `WELCOME_FORWARDERS` (3) addresses, chosen at random for each join
 among the burst's other recipients, members who acked their own Welcome
 first, and padded by repetition. A recipient that is not the target
 forwards the Welcome as a plain `min:mls_welcome` only if it is a member of
-the group and is named in `forwarders` (TASK-234: with every member
-forwarding, one join cost the group's size squared on the wire). Forwarding
-grants nothing: the newcomer reads the owner from the binding (below), not
-from whoever carried the Welcome.
+the group and is named in `forwarders`: with every member forwarding, one join
+would cost the group's size squared on the wire. Forwarding grants nothing: the
+newcomer reads the owner from the binding (below), not from whoever carried the
+Welcome.
 
 `Session::join_owned_group` MUST refuse a Welcome in any of these cases:
 
@@ -499,7 +500,7 @@ true`. The queue is bounded:
 | Limit | Value | Kind |
 |---|---|---|
 | Questions per sender | 1 (`UNPINNED_INVITE_PROMPTS_PER_SENDER`) | Holds by construction: the queue is keyed by sender. |
-| Questions in total | 16 (`UNPINNED_INVITE_PROMPTS_MAX`) | A chosen value. It bounds the prompts shown and the Welcome bytes in the pre-join snapshot (≤ 16 × 8192 B). |
+| Questions in total | 16 (`UNPINNED_INVITE_PROMPTS_MAX`) | A chosen value. It bounds the prompts shown and the Welcome bytes in the pre-join snapshot (16 × 8192 B when each Welcome came in one packet, 16 × 128 KiB at most, §10). |
 | From strangers | 4 (`UNPINNED_INVITE_PROMPTS_FROM_STRANGERS_MAX`) | A stranger is a sender the user has never written to (nothing in the outbox to them). A flood from strangers can take at most these slots; the remaining slots stay reachable to people the user has written to. |
 | Lifetime | `PENDING_INVITE_TTL_MS` | Expired questions release their KeyPackages. |
 
@@ -543,9 +544,9 @@ Measured cost (test `group_wire_size_gate`,
 root plus 17 members, with a full registry of 16 entries (2 co-owners and 14
 admins).
 
-- The largest registry commit is 3605 B.
-- The Welcome for the next member is 6271 B.
-- With an empty registry the same Welcome is 4718 B, so a full registry costs
+- The largest registry commit is 3601 B.
+- The Welcome for the next member is 6195 B.
+- With an empty registry the same Welcome is 4642 B, so a full registry costs
   1553 B.
 
 All three values are under the 8192 B single-packet caps.
@@ -612,9 +613,9 @@ All three values are under the 8192 B single-packet caps.
 | Gated apply, own-commit check, registry commit, joins | `min_ratchet::Session::{apply_commit_gated, commit_role_registry, remove_member_by_identity, add_member_within, peek_owned_welcome, join_owned_group}`, `min_ratchet::CommitAuthInfo`, `min_ratchet::RatchetError::RegistryDenied` |
 | Ciphersuite | `min_ratchet::BASELINE_CIPHERSUITE` (MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519) |
 | Permission matrix | `min_node::roles::{Role, Action, Openness, GroupKind, GroupCtx, can}` |
-| Node gate, role change, Welcome, consent queue | `min_node::group_session` (`authorize_commit`, `CommitRefusal`, `change_role`, `receive_welcome`, `answer_group_invite`, `welcome_is_pinned`, `welcome_owner_allowed`, `generate_invite_token`, `consume_invite_token`) |
-| Consent and TTL constants | `min_node::group_session::{PENDING_INVITE_TTL_MS, UNPINNED_INVITE_PROMPTS_PER_SENDER, UNPINNED_INVITE_PROMPTS_MAX, UNPINNED_INVITE_PROMPTS_FROM_STRANGERS_MAX, DEFERRED_COMMITS_PER_GROUP_MAX}` |
+| Node gate, role change, Welcome, consent queue | `min_node::group::session` (`authorize_commit`, `CommitRefusal`, `change_role`, `receive_welcome`, `answer_group_invite`, `welcome_is_pinned`, `welcome_owner_allowed`, `generate_invite_token`, `consume_invite_token`) |
+| Consent and TTL constants | `min_node::group::session::{PENDING_INVITE_TTL_MS, UNPINNED_INVITE_PROMPTS_PER_SENDER, UNPINNED_INVITE_PROMPTS_MAX, UNPINNED_INVITE_PROMPTS_FROM_STRANGERS_MAX, DEFERRED_COMMITS_PER_GROUP_MAX}` |
 | QR scan, key check | `min_node::node::command` (`AcceptInviteByQr`), `min_node::handlers::drop_unverified_slot` |
 | Size caps, QR token | `min_lxmf::consts::{MAX_WELCOME_BYTES, MAX_COMMIT_BYTES, MAX_WELCOME_CARRIED_BYTES, MAX_COMMIT_CARRIED_BYTES, QR_INVITE_TOKEN_LEN}` |
-| QR URI | `android/app/src/main/kotlin/org/min/android/InviteUri.kt` |
+| QR URI | `android/app/src/main/kotlin/org/min/android/uri/InviteUri.kt` |
 | Tests | `crates/min-ratchet/tests/role_registry.rs`, `crates/min-ratchet/tests/role_registry_mls.rs`, `crates/min-node/tests/group_unpinned_invite_consent.rs`, `crates/min-node/tests/welcome_owner_binding.rs`, `crates/min-node/tests/group_wire_size_gate.rs` |
