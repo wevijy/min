@@ -3,9 +3,8 @@
 Русская версия: [ROADMAP.ru.md](ROADMAP.ru.md)
 
 > **This file says where the project is going and why.** It is *not* a task
-> tracker. GitHub Issues are the single source of truth for what is
-> open. What changed for a user is summarised in `CHANGELOG.md`; the rest
-> lives in the git log.
+> tracker: the main known problems are in GitHub Issues. What changed for a
+> user is summarised in `CHANGELOG.md`; the rest lives in the git log.
 
 ## Vision
 
@@ -276,9 +275,9 @@ These do not move without an explicit decision, recorded with a date.
 
 ## Not planned
 
-- **Voice and video calls.** LoRa and BLE bandwidth cannot carry them
-  honestly, and a call feature that works only on Wi-Fi is a lie about what
-  the product is.
+- **Video calls.** LoRa and BLE bandwidth cannot carry them honestly. Voice
+  calls are a separate matter: they may come after the first release, only
+  through a node and never over Bluetooth or radio. Nothing is designed yet.
 - **Link previews.** They tell a third-party server what the recipient reads
   and when.
 - **Codecs that reconstruct rather than record.** Generative compression can

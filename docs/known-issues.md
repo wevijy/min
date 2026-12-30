@@ -1,9 +1,9 @@
 # Min — Known Issues (field bugs)
 
-> **Open/closed status — GitHub Issues, after the repository is published.** This
-> file keeps the detailed symptoms and diagnostic context that one tracker line
-> cannot hold. Closed a bug → close the issue, and leave an entry here with a pin,
-> so that a year later it is still visible what was actually observed.
+> **The main open problems are in GitHub Issues.** This file keeps the detailed
+> symptoms and diagnostic context that one tracker line cannot hold. Closed a
+> bug → close its issue, and leave an entry here with a pin, so that a year later
+> it is still visible what was actually observed.
 
 ## First look on phones (2026-10-18)
 

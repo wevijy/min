@@ -43,9 +43,9 @@ blocking it would cut everyone off at once. So nodes are added by people:
 
 1. **Someone you know has a node.** Ask for its link or QR code. In Min:
    Settings → Network → Add node, then paste the link or scan the code.
-2. **You have a server.** Install the node by hand — `deploy/README.md`. Settings →
-   Network → Put on my own server is meant to do it for you over SSH, but it
-   starts working only with the first published build of the node.
+2. **You have a server.** In Min: Settings → Network → Put on my own server. Min
+   logs in over SSH and installs the node itself. This is new: if something goes
+   wrong, write to GitHub Issues. To install by hand, see `deploy/README.md`.
 3. **Share it.** Open the node's page in Min and send its link to the people you
    write to.
 
@@ -152,7 +152,7 @@ cargo run -p min-cli -- run --identity alice --auto    # auto-detect a local int
 | | |
 |---|---|
 | Where the project is going | `ROADMAP.md` |
-| Open task list (single source of truth) | GitHub Issues |
+| Main known problems, and where to report new ones | GitHub Issues |
 | How Min works, in plain language | `docs/how-min-works-simple.md` |
 | How Min works: layers, wire, the path of a message | `docs/how-min-works.md` |
 | Protocol specifications | `docs/spec/` |
@@ -185,9 +185,10 @@ To report a vulnerability, see `SECURITY.md`.
 Min will not grow military, surveillance, tactical, or AI-training features —
 no MAVLink, no ATAK/CoT, no tactical-radio interfaces, no telemetry. This is a
 standing position, not a matter of priorities: such contributions are declined
-rather than deferred. Voice and video calls are out of scope
-because LoRa and BLE bandwidth cannot carry them honestly. Link previews are
-out of scope because they leak the recipient's reading habits to a third party.
+rather than deferred. Video calls are out of scope: LoRa and BLE bandwidth cannot carry
+them honestly. Voice calls may come after the first release, and only through a
+node. Link previews are out of scope because they leak the recipient's reading
+habits to a third party.
 
 ## License
 

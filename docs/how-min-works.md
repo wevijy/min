@@ -939,7 +939,7 @@ Measure on the side where the mechanism lives.
   goes under a throwaway identity too (TASK-617); one that pays with a name
   shows it. The node still learns which envelopes one visitor took. Files
   are not covered: an upload goes under the sender's permanent identity and
-  names the recipient's permanent address (TASK-801). Mail is pulled when a
+  names the recipient's permanent address (TASK-935). Mail is pulled when a
   neighbour connects, not pushed on the recipient's announce; a node that
   announces itself is still pushed mail filed under its address.
 - **No NAT traversal.** Over the internet a node reaches another only through
