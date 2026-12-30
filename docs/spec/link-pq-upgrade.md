@@ -35,12 +35,14 @@ The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 | Term | Meaning |
 |---|---|
 | I, R | Initiator and responder of the Link. The upgrade keeps these roles. |
-| `dest_R` | The destination the LR addressed (24 bytes). |
-| `base_classic` | The 64-byte Link session key from the classical handshake. |
+| pair Link | A Link whose LR named a rendezvous address of a contact pair: an address both contacts derive from the 32-byte secret they share, new every hour. |
+| `dest_R` | R's permanent address (24 bytes): the one the LR named or, on a pair Link, R's `lxmf.delivery` address, which I knows and which does not travel. |
+| `base_classic` | The 64-byte Link session key from the classical handshake (§4.3). On a pair Link the pair's secret goes into it too. |
 | `base'` | The 64-byte Link session key after the upgrade. |
 | `TB` | Transcript binding: canonical fields of the classical handshake (§4.1). |
 | `ctx` | The PQXDH context of the upgrade (§4.2). |
 | `k_hs` | 32-byte key that seals M3 (§4.3). |
+| `k_rs` | 32-byte key that seals the end of M2 on a pair Link (§4.3). |
 | core keys | X25519 public key followed by Ed25519 public key, 64 bytes. |
 | part A | PQ bundle part A: `0xC3 ‖ ver ‖ ML-DSA-65 key ‖ name_hash`, 1964 bytes. |
 | PQ-bound identity | Core keys plus an ML-DSA-65 key. Only such an identity has an address. |
@@ -60,7 +62,7 @@ packets with context `0x13`. Large messages are carried by a Link Resource.
 | 1 | I → R | `ANNOUNCE` | `0x13` packet | `base_classic` |
 | 2 | R → I | `ANNOUNCE_ACK` | `0x13` packet | `base_classic` |
 | 3 | I → R | M1 `UPG_INIT` | Resource | `base_classic` |
-| 4 | R → I | M2 `UPG_RESP` | Resource | `base_classic` |
+| 4 | R → I | M2 `UPG_RESP` | Resource | `base_classic`; on a pair Link its end is inside an AEAD under `k_rs` |
 | 5 | I → R | M3 `UPG_FIN` | Resource | `base_classic`, and inside it an AEAD under `k_hs` |
 | 6 | R → I | M4 `UPG_DONE` | `0x13` packet | `base'` |
 
@@ -69,8 +71,8 @@ A `0x13` packet is sealed like any Link packet
 tag(16)`, key = HKDF(Link key, info `"min-link-aead-v2"`, 32 bytes), AAD =
 `suite_tag ‖ link_id(16) ‖ dir(1) ‖ flags(1) ‖ context(1) ‖ nonce`, where
 `dir` is the sender's role (`0` initiator, `1` responder) and `context` is
-the packet's context byte (TASK-679): a packet relabelled to another context
-does not open.
+the packet's context byte: a packet relabelled to another context does not
+open.
 
 Every resend of a `0x13` packet MUST be sealed afresh. A receiver records the
 nonce in its replay tracker before it acts on the packet; a byte-for-byte
@@ -84,7 +86,7 @@ Every upgrade message starts with a 3-byte header:
 |---|---|---|
 | magic | 1 | `0xC7` |
 | ver | 1 | see below |
-| type | 1 | `0x00` ANNOUNCE, `0x01` UPG_INIT, `0x02` UPG_RESP, `0x03` UPG_FIN, `0x04` UPG_DONE, `0x05` ANNOUNCE_ACK, `0x06` UPG_REFUSED, `0x07` PAIR_REKEY, `0x08` PAIR_REKEY_ACK |
+| type | 1 | `0x00` ANNOUNCE, `0x01` UPG_INIT, `0x02` UPG_RESP, `0x03` UPG_FIN, `0x04` UPG_DONE, `0x05` ANNOUNCE_ACK, `0x06` UPG_REFUSED, `0x07` PAIR_REKEY, `0x08` PAIR_REKEY_ACK, `0x09` PAIR_CLOCK |
 
 `ANNOUNCE`, `ANNOUNCE_ACK` and M1 always carry the negotiation version `1`.
 M2, M3 and M4 carry the version R selected.
@@ -138,13 +140,26 @@ The critical mask is `0x0F`. A claim and a ticket together are malformed.
 |---|---|---|
 | header | 3 | ver = selected |
 | responder response | 1601 | `0x02 ‖ x25519_eph(32) ‖ ML-KEM-1024 ct(1568)` |
-| flags | 1 | bit 0 `PART_A_ATTACHED`; bits 0–3 critical |
+| flags | 1 | bit 0 `PART_A_ATTACHED`, bit 1 `SEALED`; bits 0–3 critical |
 | part A (optional) | 1964 | R's part A |
 | σR.ed | 64 | Ed25519 |
 | σR.mldsa | 3309 | ML-DSA-65 |
 
 Lengths: 4978, or 6942 with part A. The **unsigned part** `M2_unsigned` is
 everything before the final 3373 bytes of signatures.
+
+On a pair Link R sets `SEALED` and sends everything after the flags inside an
+AEAD:
+
+```
+M2          = header(3) ‖ responder response(1601) ‖ flags(1) ‖ AEAD_seal(suite 0x02, key = k_rs, aad_context, [part A] ‖ σR.ed ‖ σR.mldsa)
+aad_context = link_id(16) ‖ 0x01 ‖ header(3)             -- 20 bytes; 0x01 = responder
+```
+
+The seal adds 41 bytes: 5019, or 6983 with part A. `M2_unsigned` is the same as
+without the seal. Whoever dials a rendezvous address without the pair's secret
+cannot open R's signatures or its part A, and so cannot learn whose address it
+is.
 
 ### 3.6 M3 `UPG_FIN` (version 1)
 
@@ -189,8 +204,8 @@ the next verified card of that contact replaces it.
 ### 3.7.2 `PAIR_REKEY` and `PAIR_REKEY_ACK` (version 1, 3 bytes each)
 
 The 3-byte header alone, Link packets with context `0x13` under the upgraded
-key, on a Link opened on a rendezvous address of a contact pair. They are the
-only `0x13` messages of an upgraded Link besides M4 resends.
+key, on a pair Link. Besides them an upgraded Link carries in `0x13` packets
+only M4 resends and `PAIR_CLOCK` (§3.7.3).
 
 A pair whose rendezvous secret came from a contact card is known to everyone
 who saw the card. On such a Link I, once upgraded, offers the pair a secret
@@ -243,6 +258,15 @@ address derived from the card's secret — no path answer, no `LinkProof`, no
 it as current; such a pair is still sought with the secret, and moves at the
 first Link the owner raises.
 
+### 3.7.3 `PAIR_CLOCK` (version 1, 11 bytes)
+
+`header ‖ unix_secs(8, unsigned big-endian)`, a Link packet with context `0x13`
+under the upgraded key, on a pair Link. I sends its clock right after the
+switch; R answers with its own. Rendezvous addresses change by the hour, so two
+contacts whose clocks differ look for each other on different addresses. The
+told clock moves only the addresses the node looks for that contact on: no
+message, key or lifetime is judged by it.
+
 ### 3.8 Part A
 
 `0xC3 ‖ 0x02 ‖ mldsa_public(1952) ‖ name_hash(10)`, 1964 bytes. It is checked
@@ -276,6 +300,23 @@ including `hops` and still serves the pre-auth handshake of §12.
 
 ### 4.3 Keys and hashes
 
+The classical handshake gives
+
+```
+base_classic = HKDF-SHA256(salt = link_id, ikm = x25519_ss, info = "", L = 64)
+```
+
+and on a pair Link, where `secret` is the pair's secret, `listener` is R's
+identity address and `period` is the number of the hour of the address
+(8 bytes, big-endian):
+
+```
+pair_psk     = HKDF-SHA256(salt = none, ikm = secret, info = "min/rendezvous/link-psk/v1" ‖ listener(24) ‖ period(8), L = 32)
+base_classic = HKDF-SHA256(salt = link_id, ikm = x25519_ss ‖ pair_psk, info = "min/link/pair-session/v1", L = 64)
+```
+
+The upgrade derives
+
 ```
 hyb   = HKDF-SHA256(salt = none, ikm = x25519_ss ‖ mlkem_ss, info = ctx ‖ "min-pqxdh-v1", L = 32)
 TH2   = SHA-256(ctx ‖ M2_unsigned)
@@ -286,6 +327,14 @@ base' = HKDF-SHA256(salt = TH4, ikm = hyb ‖ base_classic, info = "min-link-pq-
 lane_ticket = HKDF-SHA256(salt = none, ikm = base', info = "min-link-pq-upgrade-v1/lane-ticket", L = 16)
 ```
 
+and on a pair Link also
+
+```
+TH2h  = SHA-256(ctx ‖ header ‖ responder response ‖ flags)          -- M2 up to its seal
+k_rs  = HKDF-SHA256(salt = TH2h, ikm = hyb ‖ secret, info = "min-link-pq-upgrade-v1/hs-responder", L = 32)
+pair_lane_ticket = HKDF-SHA256(salt = link_id, ikm = secret, info = "min-link-pq-upgrade-v1/pair-lane-ticket", L = 16)
+```
+
 A low-order (non-contributory) X25519 result MUST abort the upgrade with
 `DegenerateX25519`.
 
@@ -293,7 +342,7 @@ A low-order (non-contributory) X25519 result MUST abort the upgrade with
 the classical one. It takes `hyb`, so an attacker must also break ML-KEM-1024.
 
 The 1:1 ratchet handshake on the chat Link draws its MLS pre-shared key from
-`base'` too (`min_ratchet::handshake::link_psk`, TASK-366), salted with the
+`base'` too (`min_ratchet::handshake::link_psk`), salted with the
 16-byte nonce of its `BUNDLE_REQUEST`:
 
 ```
@@ -323,7 +372,7 @@ entry has no call.
 
 | # | Format | Algorithms |
 |---|---|---|
-| 1 | Classical LinkProof, and its restore refusal: the same fixed-length transcript followed by `"min-restore-refused-v1"` (TASK-469) | Ed25519 |
+| 1 | Classical LinkProof, and its restore refusal: the same fixed-length transcript followed by `"min-restore-refused-v1"` | Ed25519 |
 | 2 | LINKIDENTIFY | Ed25519 |
 | 3 | LXMF message | Ed25519 |
 | 4 | Channel author (group channel message) | Ed25519 |
@@ -379,8 +428,11 @@ Steps:
 3. **ACK.** If the ACK echoes a different `m1_len`, fail with `AckMismatch`
    and close the Link. Otherwise send M1 as a Resource, and set the Resource
    gate (§7) to the M2 lengths I can accept: the union over its offered
-   versions, with or without part A according to its flag.
-4. **M2.** Parse M2 (§6.2). With NeedsBundle, verify R's part A against
+   versions, with or without part A according to its flag, sealed on a pair
+   Link.
+4. **M2.** Parse M2 (§6.2). On a pair Link, finish PQXDH first and open the
+   seal under `k_rs`, or fail with `BadResponderSig`. With NeedsBundle, verify
+   R's part A against
    `dest_R` and the known core keys, or fail with `ResponderAddrMismatch`.
    Verify σR over TH2, or fail with `BadResponderSig`. Finish PQXDH, derive
    `k_hs`, build and sign M3 with `flags3 = 0`, derive TH4 and `base'`. Send M3
@@ -388,7 +440,8 @@ Steps:
 5. **M4.** In `AwaitDone`, a `0x13` packet is first opened under the pending
    `base'`. If it opens and is M4 of the selected version, the Link switches
    to `base'`. If it opens and is an M4 of another version, the upgrade fails.
-   If it opens but is not M4-shaped, it is dropped and the state is kept. If it
+   If it opens and is `UPG_REFUSED`, see §3.7.1. If it opens and is neither, it
+   is dropped and the state is kept. If it
    does not open under `base'`, it is opened under `base_classic` and treated
    as a late ACK.
 
@@ -402,8 +455,11 @@ the packet is ignored. The Link is **not** closed.
 
 1. R is the Link's responder.
 2. The Link's destination is one that upgrades: R's `lxmf.propagation`
-   (only if R runs a propagation node) or R's `lxmf.delivery`. A channel
-   destination never upgrades, because fetching a channel card is public.
+   (only if R runs a propagation node), R's `lxmf.delivery` or a rendezvous
+   address of one of R's pairs. A channel destination never upgrades, because
+   fetching a channel card is public. Nor does the temporary address a person
+   shows to people nearby: R would sign M2 with the identity that address
+   hides.
 3. The upgrade is enabled (`accepted_versions` is not empty).
 4. The Link was built by the classical handshake, so `TB` exists.
 5. The Link is still classical.
@@ -439,8 +495,10 @@ and the named counter is incremented. The exceptions are marked "not fatal".
 | M2 | version is in I's offered set | `codec` |
 | M2 | exact length for the part-A request | `codec` |
 | M2 | no unknown critical flag | `codec` |
-| M2 | `PART_A_ATTACHED` equals I's request | `codec` |
-| M2 | response and part A parse | `codec` |
+| M2 | `PART_A_ATTACHED` equals I's request; `SEALED` is set exactly on a pair Link | `codec` |
+| M2 | the response parses | `codec` |
+| M2 | on a pair Link: the seal opens under `k_rs` | `bad_responder_sig` |
+| M2 | part A parses | `codec` |
 | M2 | part A recomputes to `dest_R` (NeedsBundle only) | `responder_addr_mismatch` |
 | M2 | σR: both halves over TH2 | `bad_responder_sig` |
 | M2 | X25519 result is contributory | `degenerate_x25519` |
@@ -451,6 +509,7 @@ and the named counter is incremented. The exceptions are marked "not fatal".
 | M3 | part A and identity parse | `codec` |
 | M3 | if M1 carried a claim: `addr_I` equals the claimed address | `claim_mismatch` |
 | M3 | σI: both halves over TH3 | `bad_initiator_sig` |
+| M3 | on a pair Link: `addr_I` is the pair's contact or, on an address of a card, the card still takes one | the Link is closed and counted as `pair_peer_mismatch`; I is told with `UPG_REFUSED` (§3.7.1) |
 | M4 | exact length, header, version = selected | wrong version: failure; anything else: dropped (not fatal) |
 | Resource | ADV and assembled length (§7) | dropped as `quarantine_drops` (not fatal); a lost reception is `resource_rx` |
 
@@ -466,8 +525,9 @@ After M1 passes the Resource gate, R runs, in order:
 
 1. Parse M1 (§6.2).
 2. If there is a peer claim, compute its verdict (§8.5).
-3. If there is a lane ticket, look it up. A known ticket selects the known
-   budget. An unknown ticket is counted (`ticket_unknown`) and falls through.
+3. If there is a lane ticket, look it up; on a pair Link, compare it with
+   `pair_lane_ticket` of the pair. A known ticket selects the known budget. An
+   unknown ticket is counted (`ticket_unknown`) and falls through.
 4. Choose the budget and take one unit from it. A refusal fails the upgrade.
 5. Select R's own destination for the Link.
 6. Select the version, run PQXDH, attach part A if asked, sign TH2 with both
@@ -494,21 +554,24 @@ rejects, in this order:
 3. segment index `i ≠ 1` or segment count `l ≠ 1`;
 4. data length `d` is not one of the expected lengths;
 5. stream length `t ≠ upgrade_stream_len(d)`;
-6. part count `n ≠ ⌈t / 414⌉`;
+6. part count `n ≠ ⌈t / sdu⌉`, where `sdu` is the part size of the Link: 438
+   bytes at the smallest MTU, more on a Link that settled on a larger one;
 7. after assembly, the payload length is not the matched `d`.
 
 ```
 upgrade_stream_len(L) = L + 4     -- random prefix; the stream cipher adds no bytes
 ```
 
-| Message | `d` | `t` | `n` |
+| Message | `d` | `t` | `n` at 438 |
 |---|---|---|---|
 | M1 | 1606 | 1610 | 4 |
-| M1 with claim | 1694 | 1698 | 5 |
+| M1 with claim | 1694 | 1698 | 4 |
 | M1 with ticket | 1622 | 1626 | 4 |
-| M2 | 4978 | 4982 | 13 |
-| M2 with part A | 6942 | 6946 | 17 |
-| M3 | 5446 | 5450 | 14 |
+| M2 | 4978 | 4982 | 12 |
+| M2 with part A | 6942 | 6946 | 16 |
+| M2, sealed | 5019 | 5023 | 12 |
+| M2 with part A, sealed | 6983 | 6987 | 16 |
+| M3 | 5446 | 5450 | 13 |
 
 The 1606 row is pinned by a unit test; the other rows follow from the same
 formula. Upgrade messages are always sent uncompressed.
@@ -540,13 +603,14 @@ M1.
 
 | Timer | Value |
 |---|---|
-| Deadline | 60 s. For I, from the first ANNOUNCE to M4. For R, from admission to M3. |
+| Silence | 60 s since the last step forward: a stage entered after its check, or a new part of an upgrade Resource. A copy or a resent part is not a step. |
+| Whole upgrade | 180 s. For I, from the first ANNOUNCE to M4. For R, from admission to M3. |
 | ANNOUNCE resend period | `max(2 · rtt, 1 s)` |
 | M4 resend period | `max(2 · rtt, 1 s)`, doubled after each resend, at most 5 resends (31 s at the floor) |
 | Tick | every 1 s |
 
-When the deadline passes in `AwaitAck`, the failure is `announce_unacked`; in
-any other stage it is `timeout`. The finished state never expires.
+When either runs out in `AwaitAck`, the failure is `announce_unacked`; in any
+other stage it is `timeout`. The finished state never expires.
 
 ### 8.2 Quarantine
 
@@ -633,6 +697,11 @@ Lane tickets:
   tickets are evicted first, then the one closest to expiry.
 - Tickets are held in memory only. A restart forgets them.
 - A ticket MAY be reused within its lifetime; lookup does not consume it.
+- On a pair Link I shows `pair_lane_ticket` instead. Both ends derive it from
+  the pair's secret and the `link_id`, so it needs no storage, is good for one
+  Link and ties no two Links of the pair together.
+- On a Link opened under a throwaway identity (§9.1) I neither shows a ticket
+  nor keeps one: it would tie that Link to those opened under I's own name.
 
 ### 8.5 Peer claims
 
@@ -671,8 +740,18 @@ the delivery leg.
 | Peer sync between propagation nodes | Peer |
 | Message sync from a propagation node | Client |
 | Upload to a propagation node | Client |
+| A file put on a propagation node, or taken from it | Client |
 | Propagation node delivering to a recipient | Delivery |
 | Chat Link carrying PQXDH → MLS ratchet frames | Delivery |
+| A file taken from its sender | Delivery |
+| Asking a group member for other members' bundles | Delivery |
+
+On the client leg I may act under a **throwaway identity**: a hybrid identity
+made for this one Link, whose `lxmf.delivery` address goes into M3 in place of
+I's own. The node then learns nothing about who came. It is used for a sync by
+a node that does not answer on its permanent address (the app; §6 of
+[identity.md](identity.md)), for an upload of an envelope or a file that is
+paid for with a stamp, and for taking a file from a node.
 
 ### 9.2 Before the LinkRequest
 
@@ -694,6 +773,8 @@ opening any Link.
 - At most one chat Link per destination may be upgrading at a time.
 - A ratchet frame on a Link that is not upgraded is dropped
   (`classic_ratchet_drop`). No ratchet session binds to a classical Link.
+- A message sent as a plain LXMF Resource on a Link that is not upgraded is
+  dropped (`classic_lxmf_drop`): its own signature is Ed25519 only.
 - A peer-sync request is answered only on an upgraded Link whose verified
   peer passes the peer table's admission check.
 - A Link restored from a marker is resumed only after the upgrade. If the
@@ -702,6 +783,8 @@ opening any Link.
 - When a classical `LINKIDENTIFY` binds the core keys of a configured peer,
   that Link does **not** get the unstamped-upload allowance
   (`link_identify_peer_core_classic`). Admission is unchanged.
+- When R has to drop a Link to stay under its cap, the Links on which nothing
+  has arrived go first. An upgraded Link is never one of them.
 
 ### 9.4 Failure is fail-closed
 
@@ -733,7 +816,7 @@ All are node metrics. Failure counters are `link_pq_failed_<reason>`.
 | `link_pq_failed_codec` | A message did not parse (also caller bugs). |
 | `link_pq_failed_no_common_version` | No common version. |
 | `link_pq_failed_claim_mismatch` | M3 proved an address other than the claim. |
-| `link_pq_failed_bad_responder_sig` | σR invalid. |
+| `link_pq_failed_bad_responder_sig` | σR invalid, or on a pair Link the seal of M2 did not open. |
 | `link_pq_failed_responder_addr_mismatch` | R's key does not recompute to `dest_R`. |
 | `link_pq_failed_bad_initiator_sig` | σI invalid. |
 | `link_pq_failed_aead` | M3 did not open under `k_hs`. |
@@ -747,6 +830,8 @@ All are node metrics. Failure counters are `link_pq_failed_<reason>`.
 | `link_pq_quarantine_drops` | Packets or Resources refused by quarantine or the gate. |
 | `link_pq_unopened_after_switch` | A packet `base'` did not open. |
 | `link_pq_classic_ratchet_drop` | Ratchet frame on a classical Link. |
+| `link_pq_classic_lxmf_drop` | Plain LXMF Resource on a classical Link. |
+| `link_pq_pair_peer_mismatch` | A pair Link proved a peer the pair does not name. |
 | `link_pq_restore_peer_mismatch` | Restored peer ≠ proved peer. |
 | `link_pq_stale_duplicate` | Honest late copy of a passed stage. |
 | `link_pq_m1_len_conflict` | ANNOUNCE/ACK with another `m1_len` where it decides nothing. |
@@ -796,6 +881,10 @@ are not relayed (see [../memo-pq-link-unwired.md](../memo-pq-link-unwired.md)).
 - **Initiator identity hiding.** I's keys travel only inside the `k_hs` layer
   of M3, so an attacker who breaks only the classical Link key does not learn
   who I is.
+- **A pair Link tells a stranger nothing.** M1, M2 and M3 travel under a key
+  that takes the pair's secret as well as X25519, and R's keys and signatures
+  are under `k_rs`. Whoever dials the address without the secret cannot tell
+  whose it is.
 - **Key confirmation.** M4 opens only under `base'`; I switches only after it
   has seen that.
 - **Bounded pre-authentication work.** Before M1, R does nothing
@@ -813,46 +902,44 @@ are not relayed (see [../memo-pq-link-unwired.md](../memo-pq-link-unwired.md)).
   the code is still in the tree. Not implemented.
 - **Only one version.** Version `1` is the only known version; the negotiation
   has never been exercised with a second one.
-- **Lane tickets are not PQ-protected in transit.** A ticket travels in M1,
-  which is sealed only under the classical Link key. An attacker who breaks
-  that layer can read a ticket and spend that initiator's known budget until
-  it expires. This does not let the attacker impersonate the initiator,
-  because M3 still requires σI. UNCONFIRMED: no test or analysis in the code
-  covers this case; this is the author's reading.
+- **Lane tickets are not PQ-protected in transit.** Except on a pair Link, a
+  ticket travels in M1, which is sealed only under the classical Link key. An
+  attacker who breaks that layer can read a ticket and spend that initiator's
+  known budget until it expires. This does not let the attacker impersonate
+  the initiator, because M3 still requires σI. No test covers this case.
 - **Lane tickets do not survive a restart** (§8.4).
-- UNCONFIRMED: the CPU cost of the node-wide budget ceilings on phone-class
-  hardware has not been measured.
-- UNCONFIRMED: whether R also holds back its own unsolicited traffic on a
+- The CPU cost of the node-wide budget ceilings on phone-class hardware has not
+  been measured.
+- Not analysed: whether R also holds back its own unsolicited traffic on a
   Link that may still be upgraded, beyond the restore-marker case in §9.3.
-- UNCONFIRMED: whether an upgraded Link is treated as "proven" when the node
-  chooses which Link to evict under its Link cap.
 
 ## 15. Code map
 
 | Item | Location |
 |---|---|
-| Codec, transcript, key schedule, procedures, ADV gate | `crates/min-ratchet/src/link_upgrade.rs` |
+| Codec, transcript, key schedule, ADV gate | `crates/min-ratchet/src/link_upgrade.rs` |
 | Packet context `0x13` | `min_ratchet::link_upgrade::CONTEXT_LINK_PQ_UPGRADE` |
 | Magic `0xC7` | `min_ratchet::link_upgrade::LINK_PQ_UPGRADE_MAGIC` |
 | Versions | `LINK_PQ_NEGOTIATION_VER`, `LINK_PQ_UPGRADE_V1`, `LINK_PQ_MAX_VERSION`, `LINK_PQ_KNOWN_VERSIONS`, `select_version` |
-| Message types | `MSG_ANNOUNCE`, `MSG_UPG_INIT`, `MSG_UPG_RESP`, `MSG_UPG_FIN`, `MSG_UPG_DONE`, `MSG_ANNOUNCE_ACK`, `MSG_UPG_REFUSED` (`REFUSAL_CARD_TAKEN`, `REFUSED_V1_LEN`), `MSG_PAIR_REKEY`, `MSG_PAIR_REKEY_ACK` |
-| Lengths | `HEADER_LEN`, `ANNOUNCE_LEN`, `ANNOUNCE_ACK_LEN`, `M1_LEN`, `M1_WITH_CLAIM_LEN`, `M1_WITH_TICKET_LEN`, `LANE_TICKET_LEN`, `M2_V1_LEN`, `M2_V1_WITH_PART_A_LEN`, `M3_V1_LEN`, `M4_V1_LEN`, `is_m1_len` |
-| Flags | `M1_FLAG_WANT_RESPONDER_PART_A`, `M1_FLAG_PEER_CLAIM`, `M1_FLAG_LANE_TICKET`, `M2_FLAG_PART_A_ATTACHED`, `FLAGS_CRITICAL_MASK` |
-| Labels and infos | `LABEL`, `LABEL_RESPONDER`, `LABEL_INITIATOR`, `LABEL_PEER_CLAIM`, `SIGNED_MESSAGE_LEN`, `HS_INITIATOR_INFO`, `LINK_BASE_INFO`, `LANE_TICKET_INFO`, `K_HS_LEN` |
+| Message types | `MSG_ANNOUNCE`, `MSG_UPG_INIT`, `MSG_UPG_RESP`, `MSG_UPG_FIN`, `MSG_UPG_DONE`, `MSG_ANNOUNCE_ACK`, `MSG_UPG_REFUSED` (`REFUSAL_CARD_TAKEN`, `REFUSED_V1_LEN`), `MSG_PAIR_REKEY`, `MSG_PAIR_REKEY_ACK`, `MSG_PAIR_CLOCK` |
+| Lengths | `HEADER_LEN`, `ANNOUNCE_LEN`, `ANNOUNCE_ACK_LEN`, `M1_LEN`, `M1_WITH_CLAIM_LEN`, `M1_WITH_TICKET_LEN`, `LANE_TICKET_LEN`, `M2_V1_LEN`, `M2_V1_WITH_PART_A_LEN`, `M2_V1_SEALED_LEN`, `M2_V1_SEALED_WITH_PART_A_LEN`, `M3_V1_LEN`, `M4_V1_LEN`, `is_m1_len` |
+| Flags | `M1_FLAG_WANT_RESPONDER_PART_A`, `M1_FLAG_PEER_CLAIM`, `M1_FLAG_LANE_TICKET`, `M2_FLAG_PART_A_ATTACHED`, `M2_FLAG_SEALED`, `FLAGS_CRITICAL_MASK` |
+| Labels and infos | `LABEL`, `LABEL_RESPONDER`, `LABEL_INITIATOR`, `LABEL_PEER_CLAIM`, `SIGNED_MESSAGE_LEN`, `HS_INITIATOR_INFO`, `HS_RESPONDER_INFO`, `LINK_BASE_INFO`, `LANE_TICKET_INFO`, `PAIR_LANE_TICKET_INFO`, `K_HS_LEN` |
 | `TB`, `ctx` | `Tb::new`, `TB_LEN`, `link_upgrade_context`, `LINK_UPGRADE_CONTEXT_LEN` |
-| Timers | `LINK_PQ_UPGRADE_DEADLINE`, `LINK_PQ_ANNOUNCE_RESEND_FLOOR`, `LINK_PQ_DONE_RESEND_FLOOR`, `LINK_PQ_DONE_RESENDS`, `LINK_PQ_MAX_AGE` (unused) |
+| Timers | `LINK_PQ_UPGRADE_DEADLINE`, `LINK_PQ_UPGRADE_HARD_CAP`, `LINK_PQ_ANNOUNCE_RESEND_FLOOR`, `LINK_PQ_DONE_RESEND_FLOOR`, `LINK_PQ_DONE_RESENDS`, `LINK_PQ_MAX_AGE` (unused) |
 | Budgets | `LINK_PQ_ANON_BUDGET_PER_WINDOW`, `LINK_PQ_ANON_BUDGET_WINDOW`, `LINK_PQ_ANON_GLOBAL_PER_WINDOW`, `LINK_PQ_PEER_BUDGET_PER_WINDOW`, `LINK_PQ_PEER_BUDGET_WINDOW`, `LINK_PQ_KNOWN_BUDGET_PER_WINDOW`, `LINK_PQ_KNOWN_GLOBAL_PER_WINDOW`, `LINK_PQ_KNOWN_BUDGET_WINDOW` |
-| Lane tickets | `LANE_TICKET_TTL`, `LANE_TICKETS_MAX`, `lane_ticket` |
+| Lane tickets | `LANE_TICKET_TTL`, `LANE_TICKETS_MAX`, `lane_ticket`, `pair_lane_ticket` |
+| Pair secret: addresses, `pair_psk`, `next` | `crates/min-crypto/src/rendezvous.rs` (`rendezvous_addr`, `rendezvous_link_psk`, `rendezvous_rekey`), `min_crypto::link::derive_pair_session_key` |
 | Resource geometry | `RESOURCE_SDU`, `RESOURCE_RANDOM_PREFIX_LEN`, `RESOURCE_ADV_FLAGS_ENCRYPTED_ONLY`, `upgrade_stream_len`, `upgrade_parts`, `adv_gate`, `check_assembled_len` |
-| Procedures | `initiator_start`, `initiator_on_m2`, `initiator_on_m4`, `responder_respond`, `responder_on_m3`, `verify_peer_claim`, `parse_m1` |
+| Procedures | `crates/min-ratchet/src/link_upgrade/machine.rs` (`initiator_start`, `initiator_on_m2`, `initiator_on_m4`, `responder_respond`, `responder_respond_on_pair_link`, `responder_on_m3`); `verify_peer_claim` and `parse_m1` in `link_upgrade.rs` |
 | PQXDH | `crates/min-ratchet/src/pqxdh.rs` (`PQXDH_INFO`, `PQXDH_HYBRID_SECRET_LEN`, `PQXDH_BUNDLE_WIRE_LEN`, `PQXDH_RESPONSE_WIRE_LEN`, `MLKEM1024_EK_LEN`, `MLKEM1024_CT_LEN`, `PQXDH_WIRE_VERSION`) |
 | Part A | `crates/min-ratchet/src/pq_bundle.rs` (`PqBundlePartA`, `PQ_BUNDLE_PART_A_PREFIX`, `PQ_BUNDLE_SPLIT_VER`, `PQ_BUNDLE_PART_A_WIRE_LEN`) |
 | AEAD and Link sealing | `min_crypto::aead::AEAD_MIN_WIRE_LEN`, `min_crypto::link::{seal_link, LINK_DIR_INITIATOR, LINK_DIR_RESPONDER, LINK_SESSION_BASE_LEN}` |
 | Signature-domain pin | `crates/min-ratchet/tests/link_upgrade_signature_domains.rs` |
-| Admission, budgets, failures, counters | `crates/min-node/src/link_pq.rs` (`admission`, `budget_of`, `resend_period`, `LinkPqFailure`, `LinkPqCounter`) |
-| Node driver | `crates/min-node/src/node/pq_upgrade.rs` |
+| Admission, budgets, failures, counters | `crates/min-node/src/link/pq.rs` (`admission`, `budget_of`, `resend_period`, `LinkPqFailure`, `LinkPqCounter`) |
+| Node driver | `crates/min-node/src/node/pq_upgrade.rs`, `crates/min-node/src/node/pq_upgrade/messages.rs` |
 | Resource gate in the node | `crates/min-node/src/resource_session.rs` |
-| Link security state | `crates/min-node/src/link_state.rs` (`LinkSecurity`) |
+| Link security state | `crates/min-node/src/link/state.rs` (`LinkSecurity`) |
 | Legs and delivery retry | `crates/min-node/src/client_channel.rs`, `crates/min-node/src/node/client_channel.rs`, `crates/min-node/src/peer_channel.rs` |
 | Config | `crates/min-node/src/config.rs` (`LinkPqConfig`, `DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS`) |
 | Pre-auth PQ Link (disabled) | `crates/min-node/src/pq_link.rs` |
