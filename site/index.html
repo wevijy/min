@@ -524,19 +524,6 @@ nav a .ext{ display: inline-block; margin-left: 3px; opacity: .55; font-size: .8
 .list-item:last-child{ border-bottom: 1px solid var(--rule-soft); }
 .list-item b{ font-weight: 600; font-size: .98rem; }
 .list-item span{ color: var(--muted); font-size: .95rem; max-width: 56ch; }
-.pill{
-  display: inline-block;
-  font-family: var(--mono);
-  font-size: .68rem;
-  letter-spacing: .08em;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid rgba(127,191,143,.35);
-  color: var(--ok);
-  margin-left: 8px;
-  vertical-align: 2px;
-  white-space: nowrap;
-}
 
 /* ── app ────────────────────────────────────────────── */
 .app-grid{
@@ -738,7 +725,7 @@ footer{
       <div class="stack">
         <div class="stack-tight">
           <h2 data-en="Three ways to reach the next node">Три способа дотянуться до соседа</h2>
-          <p class="prose" data-en="Min does not have a &laquo;main&raquo; channel with fallbacks. Every transport is equal: the node uses whichever one currently reaches someone.">Min не имеет «основного» канала с запасными. Все транспорты равноправны: узел пользуется тем, который сейчас до кого-то дотягивается.</p>
+          <p class="prose" data-en="Min does not have a &laquo;main&raquo; channel with fallbacks. The node uses whichever one currently reaches someone; a file that started over Bluetooth moves to Wi-Fi as soon as Wi-Fi reaches the sender.">Min не имеет «основного» канала с запасными. Узел пользуется тем, который сейчас до кого-то дотягивается; файл, который пошёл по Bluetooth, переходит на Wi-Fi, как только отправитель доступен и там.</p>
         </div>
         <div class="cards">
           <div class="card">
@@ -759,7 +746,7 @@ footer{
         </div>
         <div class="stack-tight">
           <h3 data-en="A node by link &mdash; your own network, stretched over distance">Узел по ссылке — своя сеть, растянутая по расстоянию</h3>
-          <p class="prose" data-en="Any computer running Min can become a node and hand out a link, the way a proxy is shared in Telegram. Everyone who adds the same link can reach everyone else through it &mdash; the node works like a local network stretched over any distance. It is not a server: it carries traffic it cannot read, keeps no accounts, and anyone can raise their own. Relaying someone else&rsquo;s traffic is off by default and only starts when the owner turns it on.">Любой компьютер с Min может стать узлом и раздать ссылку — так же, как в Telegram раздают прокси. Все, кто добавил одну ссылку, дотягиваются друг до друга через него: узел работает как локальная сеть, растянутая на любое расстояние. Это не сервер — он несёт трафик, который не может прочитать, не заводит учётных записей, и поднять свой может кто угодно. Ретрансляция чужого выключена по умолчанию и включается только владельцем.</p>
+          <p class="prose" data-en="Any computer with Min that can be reached from the internet can become a node and hand out a link, the way a proxy is shared in Telegram. Everyone who adds the same link can reach everyone else through it &mdash; the node works like a local network stretched over any distance. It is not a server: it carries traffic it cannot read, keeps no accounts, and anyone can raise their own. No node is built into Min: two people who write to each other over the internet both add the same one.">Любой компьютер с Min, до которого можно достучаться из интернета, может стать узлом и раздать ссылку — так же, как в Telegram раздают прокси. Все, кто добавил одну ссылку, дотягиваются друг до друга через него: узел работает как локальная сеть, растянутая на любое расстояние. Это не сервер — он несёт трафик, который не может прочитать, не заводит учётных записей, и поднять свой может кто угодно. Встроенных узлов в Min нет: чтобы писать друг другу через интернет, оба добавляют один и тот же.</p>
         </div>
       </div>
     </div>
@@ -778,8 +765,8 @@ footer{
           <div class="step">
             <span class="step-n">01</span>
             <div>
-              <h3 data-en="Announce">Анонс</h3>
-              <p data-en="A device announces its address — a hash of its identity — and the display name you chose. No phone number, no account. Neighbours in range see that name today; removing it from the announce is in progress.">Устройство объявляет свой адрес — хеш личности — и выбранное вами отображаемое имя. Ни номера телефона, ни учётной записи. Соседи в радиусе сегодня видят это имя; убрать его из анонса — в работе.</p>
+              <h3 data-en="Meeting address">Адрес встречи</h3>
+              <p data-en="A phone announces neither your name nor your permanent address. Two contacts find each other at meeting addresses that only the two of them can work out and that change every hour. No phone number, no account.">Телефон не объявляет ни вашего имени, ни постоянного адреса. Два контакта находят друг друга по адресам встречи: вычислить их могут только они двое, и каждый час эти адреса меняются. Ни номера телефона, ни учётной записи.</p>
             </div>
           </div>
           <div class="step">
@@ -793,14 +780,14 @@ footer{
             <span class="step-n">03</span>
             <div>
               <h3 data-en="Hops">Хопы</h3>
-              <p data-en="The packet travels node to node. Each one sees only the next neighbour — not the contents, not the full route, not who started it.">Пакет идёт от узла к узлу. Каждый видит только следующего соседа — не содержимое, не весь маршрут и не того, кто начал.</p>
+              <p data-en="The packet travels node to node. Each one sees its own neighbours and the address the packet is bound for — not the contents and not the full route.">Пакет идёт от узла к узлу. Каждый видит только своих соседей и адрес, по которому пакет нести, — не содержимое и не весь маршрут.</p>
             </div>
           </div>
           <div class="step">
             <span class="step-n">04</span>
             <div>
               <h3 data-en="Store and forward">Хранение</h3>
-              <p data-en="If the recipient is offline the message waits on a propagation node and leaves the moment they show up. Retries back off; the state of each message is visible.">Если адресат офлайн, сообщение ждёт на propagation-узле и уходит, как только тот появится. Повтор идёт с backoff'ом, состояние каждого сообщения видно.</p>
+              <p data-en="If the recipient is offline, the sealed message waits on a storage node, when you have chosen one, or on your phone, and leaves when they show up. Retries come less and less often; the state of each message is visible.">Если адресат не в сети, запечатанное сообщение ждёт на узле хранения, если вы его выбрали, а иначе — на вашем телефоне, и уходит, когда адресат появится. Повторы идут всё реже, состояние каждого сообщения видно.</p>
             </div>
           </div>
           <div class="step">
@@ -843,8 +830,8 @@ footer{
           <strong>Гибрид означает, что для вскрытия должны пасть обе половины.</strong> Ни одна не ослабляет другую, поэтому переход на новые примитивы не стоит ничего в классической стойкости.
         </p>
 
-        <p class="prose" data-en="<strong>Coverage is not complete yet.</strong> Today the hybrid protects the contents of 1:1 messages and offline envelopes. The connections underneath still start with a classical handshake, so who talks to whom, when and how much is not yet post-quantum protected; moving them onto the hybrid is in progress.">
-          <strong>Покрытие пока не полное.</strong> Сегодня гибрид защищает содержимое личных сообщений и офлайн-конверты. Соединения под ними пока начинаются с классического рукопожатия, поэтому кто с кем, когда и сколько общается, постквантово ещё не защищено; перевод их на гибрид идёт.
+        <p class="prose" data-en="<strong>Coverage is not complete yet.</strong> The hybrid protects the contents of 1:1 messages and the mail that waits on a node. The connections underneath start with a classical handshake and move to the hybrid before they carry chats, files or mail. Two things stay classical: fetching the public keys of someone met nearby without a card, and the signature on a route announcement, so a future attacker could mislead the network about a route, but not read a message. The full list is in SECURITY.md, next to the source code.">
+          <strong>Покрытие пока не полное.</strong> Гибрид защищает содержимое личных сообщений и почту, которая ждёт на узле. Соединения под ними начинаются с классического рукопожатия и переходят на гибрид раньше, чем понесут переписку, файлы или почту. Классическими остаются две вещи: загрузка открытых ключей у того, кого встретили рядом без карточки, и подпись под объявлением маршрута — будущий атакующий мог бы обмануть сеть насчёт дороги, но не прочитать сообщение. Полный список — в файле SECURITY.ru.md рядом с исходным кодом.
         </p>
 
         <div class="spec">
@@ -852,7 +839,7 @@ footer{
           <div class="spec-row"><span class="spec-k" data-en="key agreement">согласование ключей</span><span class="spec-v">X25519 ∧ ML-KEM-1024</span></div>
           <div class="spec-row"><span class="spec-k" data-en="signatures">подписи</span><span class="spec-v">Ed25519 ∧ ML-DSA-65</span></div>
           <div class="spec-row"><span class="spec-k" data-en="forward secrecy">forward secrecy</span><span class="spec-v" data-en="MLS (openmls) — direct chats and groups">MLS (openmls) — личные чаты и группы</span></div>
-          <div class="spec-row"><span class="spec-k" data-en="at rest">на диске</span><span class="spec-v" data-en="identity keys, message bodies, address book — Android Keystore">ключи личности, тела сообщений, адресная книга — Android Keystore</span></div>
+          <div class="spec-row"><span class="spec-k" data-en="at rest">на диске</span><span class="spec-v" data-en="the whole message database — SQLCipher; the device key — Android Keystore">вся база сообщений — SQLCipher, ключ устройства — Android Keystore</span></div>
         </div>
       </div>
     </div>
@@ -869,8 +856,8 @@ footer{
         </div>
         <div class="list">
           <div class="list-item">
-            <b data-en="Relaying is opt-in<span class=&quot;pill&quot;>off by default</span>">Релей — по согласию<span class="pill" data-en="off by default">выключен по умолчанию</span></b>
-            <span data-en="Your phone does not become an unwitting relay for someone else's traffic until you allow it.">Ваш телефон не становится невольным узлом для чужого трафика, пока вы этого не разрешите.</span>
+            <b data-en="Relaying within your limits">Чужие сообщения — в ваших пределах</b>
+            <span data-en="Your phone passes other people's messages on and cannot read them; the app says so at first launch. There is no full off: you limit it by battery charge and by megabytes a day over mobile data.">Ваш телефон передаёт дальше чужие сообщения и прочитать их не может; приложение говорит об этом при первом запуске. Совсем выключить это нельзя: вы задаёте предел по заряду батареи и по мегабайтам мобильных данных в день.</span>
           </div>
           <div class="list-item">
             <b data-en="No account">Учётной записи нет</b>
@@ -878,7 +865,7 @@ footer{
           </div>
           <div class="list-item">
             <b data-en="Sealed on disk">Запечатано на диске</b>
-            <span data-en="Identity keys, message bodies and the address book are sealed by the Android Keystore. A pulled-out storage chip yields ciphertext.">Ключи личности, тела сообщений и адресная книга запечатаны Android Keystore. Вынутая микросхема памяти отдаёт шифротекст.</span>
+            <span data-en="Identity keys, the whole message database and the address book are encrypted, and Android Keystore holds the key. A pulled-out storage chip yields ciphertext.">Ключи личности, вся база сообщений и адресная книга зашифрованы, а ключ держит Android Keystore. Вынутая микросхема памяти отдаёт шифротекст.</span>
           </div>
           <div class="list-item">
             <b data-en="In-chat controls">Управление внутри чата</b>
@@ -926,19 +913,19 @@ footer{
           <div class="stack">
             <div class="stack-tight">
               <h2 data-en="An ordinary messenger on top of all that">Обычный мессенджер поверх всего этого</h2>
-              <p class="prose" data-en="Mesh is the plumbing, not the interface. Personal chats, MLS groups, broadcast channels, attachments, files, voice messages, reactions, disappearing messages — the reference for the interaction is Telegram, and the delivery state of every single message is visible.">Меш — это водопровод, а не интерфейс. Личные чаты, MLS-группы, каналы-вещание, вложения, файлы, голосовые, реакции, исчезающие сообщения — референс взаимодействия Telegram, и состояние доставки видно на каждом сообщении.</p>
+              <p class="prose" data-en="Mesh is the plumbing, not the interface. Personal chats, photos, files, voice messages, reactions, disappearing messages — the reference for the interaction is Telegram, and the delivery state of every single message is visible. Groups and broadcast channels are written in the core and stay hidden in the app until they are ready.">Меш — это водопровод, а не интерфейс. Личные чаты, фото, файлы, голосовые, реакции, исчезающие сообщения — образец взаимодействия Telegram, и состояние доставки видно на каждом сообщении. Группы и каналы написаны в ядре и скрыты в приложении, пока не готовы.</p>
               <div class="cta-row">
                 <a class="btn btn-primary" href="prototype/index.html#/chats" target="_blank" rel="noopener" data-en="Open the live prototype">Открыть живой прототип</a>
               </div>
-              <p class="hero-note" data-en="<b>Interface only.</b> The mesh, encryption and delivery underneath are not wired in &mdash; this is a clickable design, not the app. We will swap it for a screen recording once the real thing runs end to end.">
-                <b>Только интерфейс.</b> Меш, шифрование и доставка под ним пока не подключены — это кликабельный дизайн, не приложение. Заменим на запись экрана, когда всё заработает целиком.
+              <p class="hero-note" data-en="<b>An early design, not the app.</b> This is a clickable mock-up with invented data: it sends nothing, and the app looks different today.">
+                <b>Ранний дизайн, не приложение.</b> Это кликабельный макет с выдуманными данными: он ничего не отправляет, а само приложение сегодня выглядит иначе.
               </p>
             </div>
             <div class="spec">
               <div class="spec-row"><span class="spec-k" data-en="platform">платформа</span><span class="spec-v" data-en="Android (Kotlin, Jetpack Compose)">Android · Kotlin, Jetpack Compose</span></div>
-              <div class="spec-row"><span class="spec-k" data-en="core">ядро</span><span class="spec-v" data-en="Rust workspace, 14 crates">Rust-workspace, 14 крейтов</span></div>
-              <div class="spec-row"><span class="spec-k" data-en="storage">хранилище</span><span class="spec-v">SQLite</span></div>
-              <div class="spec-row"><span class="spec-k" data-en="headless node">узел без экрана</span><span class="spec-v" data-en="CLI relay for a laptop or a single-board computer">CLI-релей для ноутбука или одноплатника</span></div>
+              <div class="spec-row"><span class="spec-k" data-en="core">ядро</span><span class="spec-v" data-en="Rust workspace, 15 crates">Rust-workspace, 15 крейтов</span></div>
+              <div class="spec-row"><span class="spec-k" data-en="storage">хранилище</span><span class="spec-v">SQLite, SQLCipher</span></div>
+              <div class="spec-row"><span class="spec-k" data-en="headless node">узел без экрана</span><span class="spec-v" data-en="CLI node for a server, a laptop or a single-board computer">CLI-узел для сервера, ноутбука или одноплатника</span></div>
             </div>
           </div>
         </div>
@@ -970,14 +957,14 @@ footer{
           </div>
           <div class="limit">
             <i>—</i>
-            <span data-en="<b>Not proven in the field.</b> It runs on a bench, in an emulator and in a deterministic network simulator. A crowd, a basement and a dying battery are a different test.">
-              <b>В поле не проверялось.</b> Работает на стенде, в эмуляторе и в детерминированном сетевом симуляторе. Толпа, подвал и умирающая батарея — другой экзамен.
+            <span data-en="<b>Not proven in the field.</b> It runs on a few phones of its author, in an emulator and in a deterministic network simulator. A crowd, a basement and a dying battery are a different test.">
+              <b>В поле не проверялось.</b> Работает на нескольких телефонах автора, в эмуляторе и в детерминированном сетевом симуляторе. Толпа, подвал и умирающая батарея — другой экзамен.
             </span>
           </div>
           <div class="limit">
             <i>—</i>
-            <span data-en="<b>Group traffic is distinguishable from direct traffic</b> by the frame class in the first byte. An observer cannot read it, but can tell the two apart. Named here because it is not fixed yet.">
-              <b>Групповой трафик отличим от личного</b> по классу кадра в первом байте. Прочитать наблюдатель не может, но отличить одно от другого — да. Названо здесь потому, что ещё не закрыто.
+            <span data-en="<b>Group traffic is distinguishable from direct traffic</b> by the frame class in the first byte. An observer cannot read it, but can tell the two apart. Groups are hidden in the app for now.">
+              <b>Групповой трафик отличим от личного</b> по классу кадра в первом байте. Прочитать наблюдатель не может, но отличить одно от другого — да. Группы в приложении пока скрыты.
             </span>
           </div>
         </div>
@@ -996,7 +983,7 @@ footer{
       </div>
       <div class="stack-tight">
         <span class="tag" data-en="Verified against the reference">Сверка с эталоном</span>
-        <p data-en="The protocol has been in the public domain since 2016. Everything Min inherits from it is checked byte for byte against Mark Qvist's python-rns with golden vectors — the reference is read as a specification, never copied.">Протокол с 2016 года в общественном достоянии. Всё, что Min из него наследует, сверяется байт в байт с эталоном python-rns Марка Квиста golden-векторами — эталон читается как спецификация, а не копируется.</p>
+        <p data-en="The protocol has been in the public domain since 2016. What Min takes from it unchanged is checked byte for byte against Mark Qvist's python-rns with golden vectors; the addresses and the encryption are Min's own. The reference is read as a specification, never copied.">Протокол с 2016 года в общественном достоянии. Всё, что Min взял из него без изменений, сверяется байт в байт с эталоном python-rns Марка Квиста golden-векторами; адреса и шифрование у Min свои. Эталон читается как спецификация, а не копируется.</p>
       </div>
     </div>
     <div class="foot-meta">
