@@ -7,8 +7,7 @@
 //!
 //! It was **not** built on the strength of the design. Decision F9(a) of §6.0
 //! made the push work first, over the client upload arm, and left `/offer`
-//! waiting for a measurement. That measurement
-//! (`docs/measure_prop_peer_push_cost_2026-09-21.txt`) priced a push without
+//! waiting for a measurement. That measurement (2026-09-21) priced a push without
 //! an offer on a full mesh of `k` propagation nodes at exactly `(k-1)^2`
 //! bodies per envelope — 4, 9 and 16 at `k` = 3, 4, 5, with no spread in 90
 //! runs. The pre-registered reading that would have closed this task without

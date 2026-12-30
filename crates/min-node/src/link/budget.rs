@@ -19,8 +19,7 @@
 //! **Three divergences from RNS — deliberate, not unfinished work.**
 //!
 //! 1. **The `first_hop_timeout` term is absent.** In RNS it is derived from the interface bitrate;
-//!    we have no bandwidth model at all (the same gap is logged as G9 in
-//!    `docs/rns-diff/transport-routing.md`). Adding zero is more honest than
+//!    we have no bandwidth model at all. Adding zero is more honest than
 //!    substituting an invented number.
 //! 2. **An unknown distance is NOT equal to `PATHFINDER_M`.** `Transport.hops_to`
 //!    returns 128 when there is no path (`Transport.py:2630-2638`), and RNS

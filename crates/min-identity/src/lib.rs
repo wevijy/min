@@ -2,7 +2,7 @@
 //! Cryptographic identity and destination addressing of the Reticulum protocol.
 //!
 //! Implemented after `python-rns` (markqvist) as the reference. No Beechat code is used.
-//! See ROADMAP.md, section "Zero-Beechat policy".
+//! See ROADMAP.md, "Red lines".
 //!
 //! A Reticulum identity consists of two key pairs:
 //! - Ed25519 — signatures (announce, link proof, etc.).

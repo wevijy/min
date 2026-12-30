@@ -17,8 +17,7 @@
 # B's business card via T is the test `prop_peer_sim.rs`.
 #
 # The arms — the same levers as `prop_peer_sync.toml` (`propagation.peering`,
-# `link.loss_p`). Pre-registration —
-# `docs/prereg_prop_peer_sync_baseline_2026-09-19.txt`.
+# `link.loss_p`).
 schema_version = 1
 name = "prop_peer_sync_transit"
 seed = 1

@@ -27,8 +27,7 @@ pub struct SimReport {
     /// `tx_by_ctx`. Unlike `bytes_on_wire`, a broadcast heard by `k`
     /// neighbours adds its length once, not `k` times.
     pub tx_bytes_by_ctx: std::collections::BTreeMap<crate::trace::PktCtx, u64>,
-    /// Of these, relays (`hops > 0`): the "relays" cell of the §1 table
-    /// `docs/packet-reliability-matrix.md`.
+    /// Of these, relays (`hops > 0`).
     pub tx_relayed_by_ctx: std::collections::BTreeMap<crate::trace::PktCtx, u64>,
 }
 

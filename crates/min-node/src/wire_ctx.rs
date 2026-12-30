@@ -14,8 +14,8 @@ use min_transport::tcp_client::{try_parse_packet, IncomingPacket};
 /// The packet class (announce, data, proof…) answers "what type of packet",
 /// `WireCtx` — "which mechanism sent it". The difference matters exactly for `Data`: this class
 /// holds ALL intra-link traffic (Resource ARQ, MLS handshake, keepalive,
-/// LRRTT, LINKIDENTIFY, PQ-bundle request, Channel), and without the split the rows of
-/// `docs/packet-reliability-matrix.md` §2 are indistinguishable from each other in the trace.
+/// LRRTT, LINKIDENTIFY, PQ-bundle request, Channel), and without the split these
+/// mechanisms are indistinguishable from each other in the trace.
 ///
 /// Source — **the open `context` byte in the packet header**
 /// ([`min_packet::DataPacket::context`]); decryption is not needed, the wire does not

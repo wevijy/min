@@ -710,8 +710,7 @@ pub struct Metrics {
     pub prop_peer_throttled: AtomicU64,
     /// `PROP-OFFER-WIRE`: side A put a REQUEST `/offer` on the wire.
     /// Once per round. This is the cost of the phase itself in packets — a quantity that the
-    /// measurement `docs/measure_prop_peer_push_cost_2026-09-21.txt` left
-    /// `UNCONFIRMED`, because there was nothing to measure.
+    /// measurement of 2026-09-21 left `UNCONFIRMED`, because there was nothing to measure.
     pub prop_peer_offers_sent: AtomicU64,
     /// `PROP-OFFER-WIRE`: how many `transient_id`s went out in these offers
     /// (added, not incremented). Divided by

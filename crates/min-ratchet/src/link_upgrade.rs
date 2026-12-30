@@ -271,8 +271,8 @@ pub const LINK_UPGRADE_CONTEXT_LEN: usize = LINK_ID_LEN + 1 + DIGEST_LEN;
 /// the whole.
 pub const LINK_PQ_UPGRADE_DEADLINE: Duration = Duration::from_secs(60);
 /// TASK-375: the upgrade's whole life, however steadily it moves; it bounds
-/// how long R keeps the anonymous state an admission created. Decision of
-/// the coordinator (b/c fork, 2026-10-16): a silence window plus this cap on
+/// how long R keeps the anonymous state an admission created. Decision
+/// of 2026-10-16: a silence window plus this cap on
 /// both sides, rather than a longer deadline.
 pub const LINK_PQ_UPGRADE_HARD_CAP: Duration = Duration::from_secs(3 * 60);
 const _: () = assert!(

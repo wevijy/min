@@ -2,8 +2,8 @@
 //! What the channel card stamp costs on the device that
 //! pays it.
 //!
-//! The time of one stamp is geometric, so a single run per cost (the desktop
-//! figures in `docs/rns-diff/lxmf-router.md`) scatters by the order of its own
+//! The time of one stamp is geometric, so a single run per cost
+//! scatters by the order of its own
 //! mean. This probe measures what does not scatter: the candidate rate. The
 //! generator counts candidates from zero, so the first eight bytes of a stamp
 //! are the attempts it took minus one. The expected time of a cost `c` is then

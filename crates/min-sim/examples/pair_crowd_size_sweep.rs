@@ -20,10 +20,6 @@
 //! the first point already answers "does the pair's chatter hurt crowd
 //! handshakes" at n=14; this sweep answers the other direction, at scale.
 //!
-//! Pre-registration (predictions written BEFORE running this):
-//! `prereg_pair_crowd_size_sweep_2026-09-15.txt`, sha256
-//! `0505c26ab56ba6a30cc647ce5605de5b2dfb7bb20e4897b4c0709b80ce384853`.
-//!
 //! Welch's 95% CI is computed in-process (t-table + linear interpolation on
 //! the Welch-Satterthwaite df) rather than shelled out to scipy: an earlier
 //! `uv run --with scipy` attempt during this task ate ~4 GB of an

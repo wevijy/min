@@ -4,7 +4,7 @@
 //!
 //! # Question
 //!
-//! `ROADMAP.md` v0.1 item 3 says: "Moving group metadata onto
+//! An early estimate said: "Moving group metadata onto
 //! Resource-over-Link costs roughly 14× the packets for a six-member group —
 //! a calculation, never a measurement". The "14×" figure came from the withdrawn
 //! `SIM-GROUP-SCENE` and was never checked. The part 2 measurement
@@ -29,13 +29,13 @@
 //! # Pre-registration of the reading (written BEFORE the first run)
 //!
 //! `K` = frames per ONE meta object in the Resource arm, `S` = the same for chunking.
-//! Ratio `Q = K / S`. The `ROADMAP.md` estimate claims `Q ≈ 14`.
+//! Ratio `Q = K / S`. The estimate claims `Q ≈ 14`.
 //!
 //! 1. **`Q >= 7`** (half the estimate and above) ⇒ the "14×" estimate by order of
-//!    magnitude is CONFIRMED: Resource is indeed several times dearer, the number in
-//!    `ROADMAP.md` may stay, with the multiplier refined by measurement.
+//!    magnitude is CONFIRMED: Resource is indeed several times dearer, the number
+//!    may stay, with the multiplier refined by measurement.
 //! 2. **`Q <= 2`** ⇒ the "14×" estimate is REFUTED: the gap from 14 is not in the precision
-//!    of the multiplier, but in the sign of the claim. The number from `ROADMAP.md` is subject to
+//!    of the multiplier, but in the sign of the claim. The number is subject to
 //!    withdrawal, and together with it the argument "Resource is too expensive".
 //! 3. **`2 < Q < 7`** ⇒ the estimate is overstated, but the direction is right: Resource
 //!    is dearer, just not 14 times. The number is replaced by the measured one.
@@ -594,7 +594,7 @@ fn main() {
                     println!("    Q conservative (object) = {:.3}", kd / ks);
                     println!("    Q conservative (byte)   = {:.3}", (kd / br) / (ks / bs));
                 }
-                println!("    ROADMAP.md estimate  = 14.000");
+                println!("    early estimate       = 14.000");
             }
             _ => println!("    neither arm executed on this scene — Q does not exist"),
         }

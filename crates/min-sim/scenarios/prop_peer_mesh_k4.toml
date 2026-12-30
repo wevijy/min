@@ -9,8 +9,6 @@
 # Three files instead of an expansion of `--sweep`: k changes the topology and the role list, and
 # the `--set` lever handles only a scalar (`set_toml_path`). The arm's shape must
 # be readable from the file, not assembled in the reader's head.
-#
-# Pre-registration of the reading — `docs/prereg_prop_peer_sync_accept_2026-09-21.txt`.
 schema_version = 1
 name = "prop_peer_mesh_k4"
 seed = 1

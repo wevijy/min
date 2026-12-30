@@ -41,8 +41,8 @@ import org.min.android.uri.nodeIsVerified
 /**
  * TASK-718: the mail box of the add-node dialog starts unticked. A box ticked
  * in advance is not a choice the person made (the reasoning that turned down
- * variant A of the internet choice, TASK-659). A maintainer assumption, not a user
- * decision (plan question 7): flipping it is this one line.
+ * variant A of the internet choice, TASK-659). An assumption,
+ * not a settled choice: flipping it is this one line.
  */
 internal const val MAIL_HERE_DEFAULT = false
 

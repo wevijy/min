@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `SIM-LINK-LIFECYCLE-SCENE` + `PKT-F6b`: the life cycle of a Link on the wire.
 //!
-//! What was missing. The `SIM-COVERAGE-MATRIX` measurement (2026-08-02, analysis —
+//! What was missing. The `SIM-COVERAGE-MATRIX` measurement (2026-08-02, the table is
 //! `docs/sim-coverage-matrix.md`) showed that `keepalive` (0xFA),
 //! `link_close` (0xFC) and `lrrtt` (0xFE) were executed by NONE of the 27 scenes.
 //! The causes were DIFFERENT, and that matters:

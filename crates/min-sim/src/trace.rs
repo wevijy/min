@@ -338,8 +338,8 @@ pub struct TransportSummary {
     /// once per transmission (not per recipient), so a broadcast = 1.
     pub tx_by_ctx: BTreeMap<PktCtx, u64>,
     /// schema 5: of these, relays (`hops > 0`). Separates "the scene exercises
-    /// the mechanism" from "the scene exercises its RELAY" — these are different matrix cells
-    /// (§1 vs §2 in `docs/packet-reliability-matrix.md`).
+    /// the mechanism" from "the scene exercises its RELAY" — these are different
+    /// questions.
     pub tx_relayed_by_ctx: BTreeMap<PktCtx, u64>,
     /// Schema 7: bytes of all transmissions, each counted once however many
     /// neighbours heard it (sum of [`SimReport::tx_bytes_by_ctx`]). Unlike

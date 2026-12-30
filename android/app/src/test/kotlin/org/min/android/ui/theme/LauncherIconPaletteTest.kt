@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * TASK-389: the launcher icon is drawn in the brand-kit colours (`site/brand-kit.html`:
+ * TASK-389: the launcher icon is drawn in the brand-kit colours (
  * ground `#0A0E16`, left stroke `#E8EBF2`, right stroke `#E8944A`), which are the dark
  * palette tokens [PalADarkBg], [PalADarkText] and [PalADarkPrimary].
  *

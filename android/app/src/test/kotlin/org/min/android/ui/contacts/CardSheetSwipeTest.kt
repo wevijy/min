@@ -23,7 +23,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /**
- * TASK-676 (decided 2026-12-09: "the gestures don't work here"; maintainer on the
+ * TASK-676 (decided 2026-12-09: "the gestures don't work here"; on the
  * emulator: 0 of 2 sideways swipes switched the card sheet's tab): a swipe
  * toward the start edge goes from "Show" to "Scan", the other way back; a
  * drag down is the sheet's and switches nothing.

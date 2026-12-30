@@ -196,14 +196,13 @@ pub fn tmp_db(tag: &str) -> PathBuf {
 /// | the same + debug `opt-level` on crypto dependencies | 6.8 s |
 ///
 /// The range of the starved arm: three different scenes by background load, medians
-/// of 3–4 repeats each (`docs/e2e-convergence.md` §8.3, §8.4). The starved
+/// of 3–4 repeats each. The starved
 /// arm is not reproduced between scenes; the quiet one is, down to 0.06 s.
 /// The profile stanza lives in the root `Cargo.toml`; the measurement of why it is
 /// targeted rather than `"*"` is there too.
 ///
 /// **Do not change blindly.** If a test has started hitting this ceiling —
-/// this is a convergence regression or CPU starvation (see
-/// `docs/e2e-convergence.md`), and the cause must be fixed. Raising the ceiling
+/// this is a convergence regression or CPU starvation, and the cause must be fixed. Raising the ceiling
 /// hides both the defect and the next regression — exactly the outcome for which the
 /// task `E2E-DEBUG-CPU-CLIFF` was opened. Now such a raise is also
 /// shared by all scenes at once — all the more reason not to do it blindly.

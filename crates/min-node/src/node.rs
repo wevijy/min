@@ -257,8 +257,8 @@ const KP_REQ_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 ///
 /// **Why a separate engine and not cutting down [`KP_REQ_RETRY_INTERVAL`].**
 /// The cost of cutting down was measured and recorded on the constant itself (`SIM-FIND-13-S3`:
-/// the repeat would go into a pull still under way). The measurement `docs/e2e-convergence.md`
-/// §5 decomposed the lever: the counterfactual arms CFPULL and CFTICK gave ONE result, although
+/// the repeat would go into a pull still under way). A measurement decomposed
+/// the lever: the counterfactual arms CFPULL and CFTICK gave ONE result, although
 /// they differed in the `kp_req` retransmit frequency — so the gain comes entirely from
 /// the early start of the pull, and the repeat frequency has nothing to do with it. Therefore
 /// it is not touched here.

@@ -24,8 +24,6 @@
 # M = 16 sends = `PEER_SYNC_PAGE_ROWS`: a round's page holds all of them,
 # so the number of bodies is about the fan-out of peers, not about the number of pages. Sends go
 # once a second at the start of the window, and the rest of the window is the cascade's time.
-#
-# Pre-registration of the reading — `docs/prereg_prop_peer_sync_accept_2026-09-21.txt`.
 schema_version = 1
 name = "prop_peer_mesh_k3"
 seed = 1

@@ -346,7 +346,7 @@ internal fun FrameDots(total: Int, filled: Int, current: Int?, description: Stri
 
 /**
  * Side of the QR card and of the viewfinder (boards `Show2`, `Scan2`: 350
- * on a 390 screen; TASK-806: a little larger, the user asked for a bigger
+ * on a 390 screen; TASK-806: a little larger, for a bigger
  * QR); each box also fills the width, so a narrow screen caps it.
  */
 internal val CARD_BOX = 380.dp

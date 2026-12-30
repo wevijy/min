@@ -9,7 +9,7 @@ import androidx.compose.ui.unit.dp
  * TASK-186: corner shapes of Min. Call sites take a role from here, never a
  * `RoundedCornerShape(…)` of their own; a new role is added here first.
  *
- * Values come from `site/prototype/app.css` (the selector is named on each
+ * Values come from the design prototype's CSS (the selector is named on each
  * role). Where the app had already settled on a value that differs from the
  * prototype, the app's value is kept so that introducing the token changes
  * no pixel; the difference is noted on the role.

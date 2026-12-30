@@ -137,7 +137,7 @@ debug = "line-tables-only"
 # **Why.** In debug ML-DSA/MLS take an order of magnitude longer, and multi-node e2e
 # on a starved CPU approach their 60-second wait ceiling.
 # Measured on `group_5node_scale` (1 core + 6 competitors, medians of 3 repeats,
-# one window, `docs/e2e-convergence.md` §8):
+# one window):
 #
 #   without the stanza    34.10 s
 #   this stanza only       6.76 s   ← 97% of the gain

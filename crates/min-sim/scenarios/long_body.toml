@@ -33,7 +33,7 @@
 #     **38.4%**, and a loss costs the whole message.
 # The counterfactual "outgrown single packet" requires raising `SECURE_BODY_LXMF_MAX`,
 # that is, a separate build — it does not live in `tests/long_body_sim.rs`; its arm is
-# run by hand (see the analysis in `docs/sim-coverage-matrix.md`).
+# run by hand.
 #
 # --- MEASUREMENT 2026-12-14 (TASK-742) ---
 # The edges are BLE addresses now (`edge_kind = "ble"`, decision) and

@@ -24,7 +24,7 @@ import kotlin.math.abs
 
 /**
  * TASK-186: durations of Min's motion. Call sites take a token from here,
- * never a `tween(<ms>)` of their own. Values come from `site/prototype/app.css`.
+ * never a `tween(<ms>)` of their own. Values come from the design prototype.
  *
  * Direction (`min-ui`): fast but not abrupt, no bounce. Looping motion
  * ([PULSE_MS], [RADAR_MS]) runs only where it carries state and stops when
@@ -118,7 +118,7 @@ object MinMotion {
     /**
      * TASK-656: a screen going back slides off sideways, the one exception to
      * "no slides": the predictive back gesture drives this transition by the
-     * finger, and the user asked that the chat move away with it. It leaves
+     * finger, and the chat should move away with it. It leaves
      * the way the finger pulls: to the right, or to the left for a swipe from
      * the right edge ([towardLeft]).
      */

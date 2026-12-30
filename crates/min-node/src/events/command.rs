@@ -280,8 +280,7 @@ pub enum NodeCommand {
     /// pq_link_2node_e2e.rs`; there is no command in FFI or Android, and the auto path builds
     /// a classical Link. It is kept as an opt-in path for measurements and as the
     /// only producer of the `responder_mldsa_sig` field in the LinkProof wire format.
-    /// Before calling it from the product, read
-    /// `docs/memo-pq-link-unwired.md` §3(a): it still needs a pre-auth relay of
+    /// Before calling it from the product: it still needs a pre-auth relay of
     /// fragments (a wire-format change), the return path by `hs_id`, the binding to
     /// `ratchet_registry`, and the degradation policy.
     InitiatePqLink {

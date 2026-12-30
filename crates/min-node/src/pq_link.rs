@@ -27,7 +27,7 @@
 //! **the live handshake today is authenticated classically** (Ed25519 signature
 //! of LP + Ed25519 in the MLS identity binding), and ML-DSA-65 is checked only on
 //! STATIC data: the card and the PQ bundle. The code here is implemented, covered by tests, and
-//! kept on purpose; see `docs/memo-pq-link-unwired.md` (wiring cost:
+//! kept on purpose (wiring cost:
 //! handshake ×33 in bytes, a change to the wire format of pre-auth fragments).
 //!
 //! A caveat without which the wording becomes false again: opt-in PQ-Link is

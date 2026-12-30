@@ -1034,7 +1034,7 @@ pub(super) fn blocked_send_needs_pull(
 ///
 /// `A5-PULL-STARTS-ON-A-TIMER`: previously this code lived inside the `kp_req_retry_tick` arm, and
 /// therefore started not when the message was queued but on the first tick, via
-/// `KP_REQ_RETRY_INTERVAL`. A measurement (`docs/e2e-convergence.md`) showed that **86.7%** of the
+/// `KP_REQ_RETRY_INTERVAL`. A measurement showed that **86.7%** of the
 /// convergence time of multi-node scenes went to this, although the pull itself on loopback takes
 /// milliseconds: in the application each first message to a new contact waited the same way. Now
 /// the engine is its own and fast, and the `kp_req` repeat frequency stayed as before.

@@ -21,7 +21,7 @@ import org.min.android.BuildConfig
 enum class GlassSolidReason { CONTRAST, OUTLINE_TEXT }
 
 /**
- * TASK-644, maintainer decision 2026-12-18 (named to the user): the contrast level
+ * TASK-644, decision 2026-12-18: the contrast level
  * that makes the glass solid — the system's «High» (`UiModeManager.contrast`
  * 1.0). «Medium» (0.5) keeps the glass: a Pixel 6a reported 0.50 with no
  * contrast setting its owner could find.

@@ -8,7 +8,7 @@ import androidx.compose.ui.unit.dp
  * means one of these takes it from here, so the rule has one owner.
  *
  * Plain spacing (padding, gaps) stays at the call site for now: the values
- * follow `site/prototype/app.css` screen by screen and do not yet form a
+ * follow the design prototype screen by screen and do not yet form a
  * scale worth naming.
  */
 object MinDimens {

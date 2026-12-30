@@ -16,8 +16,7 @@
 # One send S→R — with the same technique as `prop_peer_sync.toml` (`uniform` with a
 # period longer than the window: with `workload = none` there is no e2e report).
 #
-# Counterfactual — `--set propagation.peering=off`. Pre-registration —
-# `docs/prereg_prop_peer_sync_baseline_2026-09-19.txt`.
+# Counterfactual — `--set propagation.peering=off`.
 schema_version = 1
 name = "prop_peer_echo"
 seed = 1

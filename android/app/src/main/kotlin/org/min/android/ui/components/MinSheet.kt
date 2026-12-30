@@ -58,7 +58,7 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
- * Bottom sheet in the prototype's system (`.sheet`, `site/prototype/app.css`):
+ * Bottom sheet in the prototype's system (its `.sheet`):
  * surface, 20 dp top corners, a 36×4 handle, content padded 12 dp at the
  * sides. Opens fully expanded — the sheets here are short. With
  * [dismissible] false the sheet only closes when the caller removes it;
@@ -175,7 +175,7 @@ fun SheetAction(
 }
 
 /**
- * A dialog in the prototype's form (`dialog()` in `site/prototype/app.js`):
+ * A dialog in the prototype's form (its `dialog()`):
  * a bottom sheet with a title, a muted body and wide stacked buttons
  * (`.dlg-actions`). The slots mirror M3 `AlertDialog`, so a call site moves
  * over by name; put [DialogPrimaryButton] in [confirmButton] and

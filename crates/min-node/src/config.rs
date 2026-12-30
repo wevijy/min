@@ -619,8 +619,8 @@ pub enum RedriveOnAnnounce {
 /// TASK-374: default `[outbox] waiting_status_after_secs`: 1 hour. A message
 /// undelivered for longer reads "recipient offline, waiting"
 /// (`SendStatus::WaitingForPeer`) until it is delivered or the queue TTL ends
-/// it. Decision 2026-10-16, variant (b); the hour is the maintainer's threshold,
-/// the user named none: a neutral status that early does not alarm.
+/// it. Decision 2026-10-16, variant (b); the hour is an
+/// assumption: a neutral status that early does not alarm.
 pub const DEFAULT_OUTBOX_WAITING_STATUS_AFTER_SECS: u64 = 60 * 60;
 
 /// Configuration of the outbox tick. Period of processing pending rows (retry/resurrect).
@@ -1113,7 +1113,7 @@ fn parse_address_hex(h: &str, field: &str, outcome: &str) -> Option<[u8; ADDRESS
 
 /// Per-interface settings. Currently only the reserved `mode = "full"`.
 /// The full `MODE_*` (Access Point / Roaming / Boundary / Gateway / Point-to-Point)
-/// is deferred to Step 6 — see `docs/rns-diff/transport-routing.md` (`MODE_*`, G10).
+/// is not implemented.
 #[derive(Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct InterfaceConfig {

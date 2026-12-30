@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Link layer packets: `LINK_REQUEST` (initiator → responder) and `LINK_PROOF` /
-//! `LRPROOF` (responder → initiator). For the detailed wire format and crypto derivation
-//! see `docs/rns-diff/link.md`.
+//! `LRPROOF` (responder → initiator). For what the post-quantum
+//! upgrade adds after them see `docs/spec/link-pq-upgrade.md`.
 //!
 //! Reference: `python-rns/RNS/Link.py` (read as a description of the format).
 
@@ -37,8 +37,7 @@ pub fn signalled_mtu(signalling: Option<[u8; SIGNALLING_LEN]>) -> u32 {
     signalling.map_or(RNS_MTU, |s| parse_signalling(s).0)
 }
 /// The mode field of `signalling_bytes`: RNS's `Link.MODE_AES256_CBC` value,
-/// sent only to fill the field. No receiver reads it (`docs/rns-diff/link.md`
-/// G7); the Link is sealed with XChaCha20-Poly1305 under suite `0x02`
+/// sent only to fill the field. No receiver reads it; the Link is sealed with XChaCha20-Poly1305 under suite `0x02`
 /// whatever the field says.
 pub const SIGNALLING_MODE: u8 = 0x01;
 /// Context byte of the LR packet: NONE.

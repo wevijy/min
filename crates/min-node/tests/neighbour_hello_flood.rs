@@ -329,7 +329,7 @@ async fn a_silent_node_sends_no_neighbour_card() {
 /// TASK-495: a person's phone hands no card to a neighbour it meets over
 /// BLE, and answers none to a neighbour's hello: a sensor nearby must not
 /// tie the phone's rotating BLE address to its permanent address and name.
-/// The user chose (2026-12-07) that contacts are exchanged by QR, NFC or
+/// Decided 2026-12-07 that contacts are exchanged by QR, NFC or
 /// link only. The gate is `announce.personal`, off for a person by default
 /// (UNLINK-1, TASK-592); the control is the same two events on a service
 /// node, which answers both.

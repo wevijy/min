@@ -213,7 +213,7 @@ mod envelope_stamp_tests {
     }
 
     /// A cheap cost: the test must run in milliseconds. The price of the
-    /// product `13` is measured separately (`docs/rns-diff/`), not in units.
+    /// product `13` is measured separately, not in units.
     const TEST_COST: u32 = 4;
 
     #[test]

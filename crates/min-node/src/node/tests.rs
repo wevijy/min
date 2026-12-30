@@ -6843,8 +6843,7 @@ pub(in crate::node) mod queue_rebuild_refuses_multi_file {
 /// independent count of records in the table. The measurement on this scene — 64 records in the
 /// table, snapshot 1; before the fix the snapshot would be 64 (all of `path_table.destinations()`),
 /// and this very number the test prints in the refusal message. Clocks are not suitable here at
-/// all:
-/// the machine is under six parallel agents.
+/// all: the machine runs other builds at the same time.
 #[cfg(test)]
 mod ratchet_rx_snapshot_is_pointwise {
     use super::*;

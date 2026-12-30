@@ -7,7 +7,7 @@ import androidx.compose.ui.graphics.Color
 // syncing with the design source.
 //
 // UI-TELEGRAM-POLISH-V1 (decision 2026-09-15, full visual match):
-// the dark palette was recolored to the tokens of the web prototype `site/prototype/`
+// the dark palette was recolored to the tokens of the web prototype of the design
 // (:root in app.css; default values from ACCENTS[0] in app.js — "signal"/
 // orange). The prototype is **deliberately dark only** (the "Theme" segment in its
 // settings disables "System"/"Light": "in the prototype: dark only"),
@@ -53,7 +53,7 @@ val PalALightOkInk = Color(0xFF2B7040)
 // TASK-190: "not sent" on the mine bubble. err read 4.16:1 on it.
 val PalALightBubbleMeErrInk = Color(0xFFA63A36)
 
-// --- dark: 1:1 from site/prototype/app.css :root + app.js ACCENTS[0] ---
+// --- dark: 1:1 from the prototype's app.css :root + app.js ACCENTS[0] ---
 val PalADarkBg = Color(0xFF0A0E16) // --ground
 val PalADarkSurface = Color(0xFF111726) // --surface
 val PalADarkSurface2 = Color(0xFF161D2E) // --surface-2

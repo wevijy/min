@@ -32,9 +32,6 @@
 #   with losses    — `--set link.loss_p=0.05`.
 # Peers through a transit node — a separate scene `prop_peer_sync_transit.toml`
 # (the topology is not changed by a scalar lever).
-#
-# Pre-registration and the baseline run before layer 3 —
-# `docs/prereg_prop_peer_sync_baseline_2026-09-19.txt`.
 schema_version = 1
 name = "prop_peer_sync"
 seed = 1

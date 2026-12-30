@@ -11,7 +11,7 @@
 //!
 //! The second arm is the whole claim of the task in one number. Before the
 //! phase, A pushed the body regardless and B answered `Duplicate`: the
-//! measurement of `docs/measure_prop_peer_push_cost_2026-09-21.txt` priced
+//! measurement of 2026-09-21 priced
 //! that at `(k-1)(k-2)` wasted bodies per envelope on a mesh of `k` nodes.
 //! Here that waste is `prop_peer_bodies_sent == 0`, and what replaced it is
 //! `prop_peer_offers_sent == 1`.

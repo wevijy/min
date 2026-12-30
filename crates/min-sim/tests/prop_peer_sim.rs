@@ -16,8 +16,8 @@
 //!   `prop_peer_sync_transit.toml`. The transit claim has a live control: with
 //!   T's relay role removed, the card no longer arrives.
 //!
-//! The baseline before layer 3 (0 deliveries in every arm) is a campaign, not
-//! a test: `docs/prereg_prop_peer_sync_baseline_2026-09-19.txt`.
+//! The baseline before layer 3 (0 deliveries in every arm) was a campaign, not
+//! a test.
 
 use std::collections::HashMap;
 use std::time::Duration;

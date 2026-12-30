@@ -467,7 +467,7 @@ async fn a_link_moved_to_a_narrow_hop_slices_for_it() {
 /// The pull's bytes from the anchor to `Done` over the wire, with the
 /// wire kept: the parts at the TCP MTU and the Resource's own packets.
 /// Measured with and without the cure, byte for byte the same in each of
-/// the 20 runs of both shapes (TASK-692 executor report); 19 of them, seed
+/// the 20 runs of both shapes (TASK-692); 19 of them, seed
 /// 1 of both shapes among them, came to this number.
 ///
 /// TASK-793 (the window doubles until the first loss): seed 1 of the two
@@ -512,7 +512,7 @@ async fn a_pull_over_a_wire_that_stays_keeps_its_link() {
 
 /// TASK-701: the seeds of the `relay` shape on which the `moved` arm loses
 /// its Link at the drop instead of moving it (the relay holds no path for
-/// it), measured by the TASK-692 executor on 2026-12-10.
+/// it), measured for TASK-692 on 2026-12-10.
 ///
 /// TASK-738 (the wire serialises its packets) moved the set: over seeds
 /// 1..=16 the Link dies on 8, 10, 11 and 13, and seed 2 now moves it.

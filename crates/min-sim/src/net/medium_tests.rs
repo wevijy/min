@@ -261,7 +261,7 @@ async fn bandwidth_bps_is_inert_for_airtime_and_live_for_the_announce_budget() {
 /// the question "did anyone hear it", although the doc block of [`SimNet::note_tx`]
 /// promises exactly the opposite: "does the scene exercise the mechanism". The cost
 /// of the error is not theoretical: in a direct pair, the addressee leaving leaves the
-/// sender without edges (`docs/sim-coverage-matrix.md`), and all its subsequent
+/// sender without edges, and all its subsequent
 /// broadcasts gave zero in `tx_by_ctx`: that very zero
 /// that reads as "there is no mechanism".
 ///

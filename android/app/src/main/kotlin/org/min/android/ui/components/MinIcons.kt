@@ -318,8 +318,8 @@ object MinIcons {
         moveTo(7f, 12f); lineTo(4f, 15f); lineTo(7f, 18f)
     }
 
-    // TASK-182 item 5: menu glyphs, paths copied from `site/prototype/app.js`
-    // (`PATHS`), same line style as the rest of the set.
+    // TASK-182 item 5: menu glyphs, paths copied from the web prototype
+    // of the design, same line style as the rest of the set.
 
     /** «⋮». The prototype draws it with stroke 3.2 so the dots read at 22 px. */
     val More: ImageVector = stroke("more", strokeWidth = 3.2f) {
