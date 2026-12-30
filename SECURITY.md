@@ -78,7 +78,7 @@ improving on the analysis is:
   a channel: an attacker able to break X25519 and
   Ed25519 can read and inject that Link's traffic. Three kinds of content do not depend on the Link layer at all:
   one-to-one message bodies,
-  which travel inside PQXDH → MLS; version-3 store-and-forward envelopes,
+  which travel inside PQXDH → MLS; store-and-forward envelopes,
   which are sealed to the recipient with a hybrid KEM; and single packets in
   the pair envelope (below). A bundle
   pull without a pair secret stays classical by design decision, not as
@@ -92,7 +92,7 @@ improving on the analysis is:
   channel posts (relayed and with attachments included), edits, deletions and
   leaving a group — travels in the one-packet pair envelope
   (`docs/spec/identity.md` §8.2). Its key needs a pair secret that went to
-  the recipient once inside a version-3 envelope, under X25519 ∧
+  the recipient once inside a store-and-forward envelope, under X25519 ∧
   ML-KEM-1024. Group metadata too large for one packet rides a Resource only
   over an upgraded Link (`GROUP-META-RESOURCE-CLASSIC-LINK`), otherwise it is
   cut into pair-enveloped fragments. A storage node delivers over an
@@ -104,7 +104,7 @@ improving on the analysis is:
 - **Some traffic still rests on classical key agreement alone:** what the
   Links with neither an upgrade nor a pair secret carry (above). A
   recording of such a Link opens once X25519 falls ("harvest now, decrypt
-  later"), unless the content brings its own hybrid layer, as the version-3
+  later"), unless the content brings its own hybrid layer, as the
   envelope that hands a peer its first pair does.
 - **Routes can be forged; messages cannot.** An announce is signed with
   Ed25519 only: the post-quantum key (an ML-DSA-65 signature is 3309 B) does
