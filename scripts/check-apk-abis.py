@@ -9,7 +9,10 @@ on a phone where it cannot load the core. `ndk.abiFilters` in
 `android/app/build.gradle.kts` keeps such folders out; this check is red when
 one comes back, or when the phones' own architecture is missing.
 
-    scripts/check-apk-abis.py [path-to-apk]    default: the debug APK
+A release build is one APK per architecture; pass them together, and the
+phones' architecture has to be in one of them.
+
+    scripts/check-apk-abis.py [path-to-apk ...]    default: the debug APK
 """
 import sys
 import zipfile
@@ -34,27 +37,33 @@ def libraries(apk: Path) -> dict[str, set[str]]:
     return abis
 
 
-def problems(abis: dict[str, set[str]]) -> list[str]:
+def problems(build: list[dict[str, set[str]]]) -> list[str]:
+    """What is wrong with a build, given `libraries()` of each of its APKs."""
     found = [
         f"lib/{abi}/ has no {CORE}: {', '.join(sorted(libs))}"
+        for abis in build
         for abi, libs in sorted(abis.items())
         if CORE not in libs
     ]
-    if PHONES not in abis:
-        found.append(f"no lib/{PHONES}/: the APK does not run on phones")
+    found += ["an APK has no native libraries at all" for abis in build if not abis]
+    if not any(PHONES in abis for abis in build):
+        found.append(f"no lib/{PHONES}/: the build does not run on phones")
     return found
 
 
 def main() -> int:
-    apk = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_APK
-    if not apk.is_file():
+    apks = [Path(arg) for arg in sys.argv[1:]] or [DEFAULT_APK]
+    missing = [apk for apk in apks if not apk.is_file()]
+    for apk in missing:
         print(f"check-apk-abis: no APK at {apk}", file=sys.stderr)
+    if missing:
         return 1
-    abis = libraries(apk)
-    found = problems(abis)
+    build = [libraries(apk) for apk in apks]
+    found = problems(build)
     for problem in found:
         print(f"check-apk-abis: {problem}", file=sys.stderr)
-    print(f"check-apk-abis: {len(abis)} ABI(s) in {apk.name}: {', '.join(sorted(abis))}")
+    for apk, abis in zip(apks, build):
+        print(f"check-apk-abis: {len(abis)} ABI(s) in {apk.name}: {', '.join(sorted(abis))}")
     return 1 if found else 0
 
 

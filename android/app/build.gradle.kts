@@ -125,6 +125,17 @@ val rustRoleWireBytes: String = run {
     pairs.joinToString(",")
 }
 
+// The ABIs the core is built for (`scripts/build-android.sh`). Dependencies
+// ship more, and a phone picks its folder without looking inside: a 32-bit one
+// would install an app with no core in it. Guard: `scripts/check-apk-abis.py`.
+val coreAbis = listOf("arm64-v8a", "x86_64")
+
+// A release is one APK per ABI, so that a phone does not download the
+// emulator's half. A debug build stays the single `app-debug.apk` that the gate
+// and the device scripts take. AGP has no per-build-type switch for splits,
+// hence the task names, as in `min-core/build.gradle.kts`.
+val splitByAbi = gradle.startParameter.taskNames.any { it.contains("Release") }
+
 android {
     namespace = "org.min.android"
     // Compose BOM 2026.09 and navigation 2.10 refuse to compile against less
@@ -146,12 +157,18 @@ android {
         // Format — `Owner=0,Admin=1,Member=2`; checked by `GroupRoleWireTest`.
         buildConfigField("String", "RUST_ROLE_WIRE_BYTES", "\"$rustRoleWireBytes\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // Only the ABIs the core is built for (`scripts/build-android.sh`).
-        // Dependencies ship more, and a phone picks its folder without looking
-        // inside: a 32-bit one would install an app with no core in it.
-        // Guard: `scripts/check-apk-abis.py`.
-        ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+        // AGP refuses the filter next to ABI splits; there the splits do its job.
+        if (!splitByAbi) {
+            ndk { abiFilters += coreAbis }
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = splitByAbi
+            reset()
+            include(*coreAbis.toTypedArray())
+            isUniversalApk = false
         }
     }
 
@@ -245,6 +262,15 @@ android {
                 ).withPropertyName("bleHandshakeVectors")
             }
         }
+    }
+}
+
+// The release APK is downloaded and passed from phone to phone, so its size
+// matters more than the copy of the libraries Android then unpacks on install
+// (decision 2026-12-30).
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
     }
 }
 

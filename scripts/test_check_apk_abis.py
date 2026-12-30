@@ -22,12 +22,18 @@ CORE = "libmin_ffi.so"
 
 class TestCheckApkAbis(unittest.TestCase):
     def problems(self, *names: str) -> list[str]:
+        return self.build_problems(names)
+
+    def build_problems(self, *apks: tuple[str, ...]) -> list[str]:
+        """Problems of one build made of several APKs, each a list of entries."""
         with tempfile.TemporaryDirectory() as tmp:
-            apk = Path(tmp) / "app.apk"
-            with zipfile.ZipFile(apk, "w") as z:
-                for name in names:
-                    z.writestr(name, b"x")
-            return check.problems(check.libraries(apk))
+            paths = []
+            for number, names in enumerate(apks):
+                paths.append(Path(tmp) / f"app-{number}.apk")
+                with zipfile.ZipFile(paths[-1], "w") as z:
+                    for name in names:
+                        z.writestr(name, b"x")
+            return check.problems([check.libraries(p) for p in paths])
 
     def test_abi_without_core_is_red(self):
         found = self.problems(
@@ -51,6 +57,19 @@ class TestCheckApkAbis(unittest.TestCase):
 
     def test_apk_without_libraries_is_red(self):
         self.assertTrue(self.problems("classes.dex"))
+
+    def test_split_pair_is_green(self):
+        self.assertEqual(
+            self.build_problems((f"lib/arm64-v8a/{CORE}",), (f"lib/x86_64/{CORE}",)), []
+        )
+
+    def test_split_without_phones_apk_is_red(self):
+        found = self.build_problems((f"lib/x86_64/{CORE}",), (f"lib/x86_64/{CORE}",))
+        self.assertEqual(len(found), 1)
+        self.assertIn("arm64-v8a", found[0])
+
+    def test_split_with_an_empty_apk_is_red(self):
+        self.assertTrue(self.build_problems((f"lib/arm64-v8a/{CORE}",), ("classes.dex",)))
 
 
 if __name__ == "__main__":
