@@ -76,7 +76,7 @@ The code signs with both keys in these places:
 - the link upgrade handshake (see [link-pq-upgrade.md](link-pq-upgrade.md));
 - the opt-in PQXDH link (§9.1);
 - channel cards, channel posts and private-channel invites and joins
-  (`min_node::channel_card`, `channel_post`, `channel_member`). Their layouts
+  (`min_node::channel::{card, post, member}`). Their layouts
   are outside this document.
 
 An announce carries an Ed25519 signature only (§6).
@@ -95,10 +95,9 @@ Both checks are fail-closed.
 
 ### 4.1 From the recovery phrase
 
-The recovery phrase is a BIP39 English mnemonic:
-
-- 12 words (`ENTROPY_LEN` = 16 bytes of entropy) by default;
-- 24 words (`ENTROPY_LEN_HS` = 32 bytes) for the high-security option.
+The recovery phrase is a BIP39 English mnemonic of 24 words (`PHRASE_WORDS`),
+which carry 32 bytes of entropy (`PHRASE_ENTROPY_LEN`). A phrase of any other
+length MUST be rejected, a valid 12-word one included.
 
 The BIP39 checksum is checked. The BIP39 PBKDF2 seed and passphrase are **not**
 used. The entropy itself is the key material:
@@ -134,7 +133,7 @@ Consequences:
   [prekey-rotation.md](prekey-rotation.md)).
 - It is still used, for sealing as well, in one other place: a private-channel
   join carries the requester's identity ML-KEM key, and the channel host
-  seals the content-key grant to it (`min_node::channel_member`).
+  seals the content-key grant to it (`min_node::channel::member`).
 
 ## 5. Identity hash and destination hash
 
@@ -176,9 +175,10 @@ about 2^(4N):
 - 16 bytes (python-rns) gives 2^64;
 - 24 bytes gives 2^96.
 
-32 bytes was not chosen because a relayed packet carries the address twice. A
-128-byte payload makes a 179-byte packet at 24 bytes, which fits in one BLE
-fragment. At 32 bytes it makes a 195-byte packet, which needs two fragments.
+32 bytes was not chosen because of the packet size. When the width was fixed, a
+relayed packet carried two addresses: a 128-byte payload made a 179-byte packet
+at 24 bytes, which fits in one BLE fragment, and a 195-byte packet at 32, which
+needs two. A relay no longer adds its own address, and the width stayed.
 
 Other truncated hashes stay 16 bytes (`TRUNCATED_HASH_LEN`, the python-rns
 width), for example link ids and request ids. The code asserts at compile time
@@ -207,9 +207,8 @@ layout.
 
 | Field | Size | Meaning |
 |---|---|---|
-| flags | 1 | `0x01`: header type 1, packet type ANNOUNCE, destination SINGLE |
+| flags | 1 | `0x01`: header type 1, packet type ANNOUNCE, destination SINGLE. `0x51` when relayed: header type 2 and the transport bit |
 | hops | 1 | Hop count |
-| transport_id | 24 | Present only with header type 2 (relayed) |
 | dest_hash | 24 | The announced address |
 | context | 1 | `0x00` (NONE) or `0x0B` (PATH_RESPONSE) |
 | public_key | 64 | Core keys: `X25519_pub ‖ Ed25519_pub` |
@@ -218,8 +217,9 @@ layout.
 | signature | 64 | Ed25519 over the signed data |
 | app_data | 0..512 | Profile data (`MAX_APP_DATA_LEN`) |
 
-The minimum length is 175 bytes (`MIN_ANNOUNCE_LEN_HEADER1`). Header type 2 adds
-24 bytes.
+The minimum length is 175 bytes (`MIN_ANNOUNCE_LEN_HEADER1`). A relayed copy has
+the same length: header type 2 says only that the packet was relayed, and the
+`transport_id` python-rns puts there is not on the wire.
 
 The Ed25519 signature covers:
 
@@ -229,6 +229,14 @@ signed = dest_hash ‖ public_key ‖ name_hash ‖ random_hash ‖ app_data
 
 **The announce carries no ML-DSA key, no ML-DSA signature, and no prekey.** An
 earlier layout that did was retired to save airtime.
+
+**Who announces.** A person's node does not announce its delivery address, and
+it does not answer a path request, a link request or a single packet sent to
+that address: any answer would tell whoever holds the address that its owner is
+in reach. Its contacts reach it at the meeting addresses of their pairs
+([../how-min-works.md](../how-min-works.md), §7). A listening node and a storage
+node announce and answer (`AnnounceConfig::{personal, answers_permanent}`; both
+are off by default and are not read from the config file).
 
 A receiver MUST reject an announce in these cases:
 
@@ -293,8 +301,15 @@ A node answers for its own addresses:
 - its delivery address answers all three `want` codes;
 - its propagation address answers part A only.
 
-When the owner answers part B, or the whole bundle, about itself, it puts the
-asker's challenge into part B's `freshness` field (§7.3). A request with
+When the owner answers part B, or the whole bundle, about itself, it puts a value
+derived from the asker's challenge into part B's `freshness` field (§7.3):
+
+```
+pull_freshness = HKDF-SHA256(salt = none, ikm = challenge, info = "min/pq-bundle/pull-freshness/v1", L = 10)
+```
+
+The challenge itself MUST NOT go there: the asker chooses it, and could have the
+owner sign the commitment of a contact card (§7.4) in its place. A request with
 `want = 0x03` for an address that is not the node's own is answered from the
 node's bundle cache when the node has the right to answer (§7.5). Every other
 request for a foreign address is ignored. A request that is within the right
@@ -342,7 +357,7 @@ carried a static identity-derived prekey, is no longer accepted.
 | 0 | prefix | 1 | `0xC4` |
 | 1 | ver | 1 | `3` |
 | 2 | name_hash | 10 | |
-| 12 | freshness | 10 | The asker's challenge (§7.1) when the owner answers a request about itself; 10 random bytes in the bundle pushed to a storage node (§7.5); the commitment to the card's secret and name in an intro card (§7.4) |
+| 12 | freshness | 10 | `pull_freshness` of the asker's challenge (§7.1) when the owner answers a request about itself; 10 random bytes in the bundle pushed to a storage node (§7.5); the commitment to the card's secret and name in an intro card (§7.4) |
 | 22 | valid_until | 8 | Unix seconds, big-endian |
 | 30 | spk_x25519 | 32 | X25519 half of the signed prekey |
 | 62 | spk_mlkem_ek | 1568 | ML-KEM-1024 encapsulation key of the signed prekey |
@@ -387,7 +402,7 @@ to every source:
    (`PAIR_CLOCK_SKEW_SECS`). Otherwise it MUST reject with `Future`. An honest
    owner cannot have issued a later one. The owner's own answer is checked as
    well.
-7. If `freshness` equals the challenge of this pull, the owner issued part B
+7. If `freshness` equals `pull_freshness` of this pull's challenge, the owner issued part B
    after the request. It replaces the held prekey whatever its `valid_until`.
 8. Otherwise, a `valid_until` older than the held one MUST be rejected with
    `Rollback`. An equal one changes nothing.
@@ -411,7 +426,7 @@ without waiting for an announce.
 | dest_hash | 24 | The card's address |
 | core keys | 64 | |
 | part A | 1964 | As in §7.2 |
-| part B | 5003 | As in §7.3, signed under the card's own domain; its `freshness` is `card_commitment(secret, display_name)` |
+| part B | 5003 | As in §7.3, but both signatures cover `"min-intro-card-v1/"` followed by the signed data, so a part B from the wire is not a card's and the reverse; its `freshness` is `card_commitment(secret, display_name)` |
 | secret | 32 | The secret of the first contact (`RENDEZVOUS_SECRET_LEN`) |
 | name_len | 1 | 0..64 (`INTRO_CARD_NAME_MAX`) |
 | display_name | name_len | UTF-8, cut on a character boundary; signed by the owner through part B's commitment |
@@ -456,7 +471,8 @@ the whole bundle in one answer:
 
 The answer is 7034 bytes in total (`PQ_BUNDLE_CACHED_WIRE_LEN`) and travels as
 a Resource on the Link the request came on. The owner answers `want = 0x03`
-about itself in the same layout, with the asker's challenge in part B.
+about itself in the same layout, with `pull_freshness` of the asker's challenge
+in part B.
 
 The asker takes a cache answer only for a question it asked on that Link.
 It MUST reject the answer:
@@ -485,7 +501,7 @@ works on a locked store. A row records its source:
 
 | Source | Meaning | Rule |
 |---|---|---|
-| `Owner` | The owner answered about itself (part B carries the challenge) | Replaces the held row whatever its `valid_until` |
+| `Owner` | The owner answered about itself (part B answers this pull's challenge) | Replaces the held row whatever its `valid_until` |
 | `ClientPush` | A client pushed its own bundle onto its storage node | Replaces the held row whatever its `valid_until` |
 | `Relayed` | Any other source | Forward only: an older `valid_until` is refused, an equal one changes nothing |
 
@@ -625,7 +641,7 @@ aad_context = eph_x25519_pub ‖ hint
 ```
 
 - The envelope adds 81 bytes (`PAIR_ENVELOPE_OVERHEAD`;
-  `min_packet::mtu::SINGLE_ENVELOPE_OVERHEAD`), so one packet carries 367
+  `min_packet::mtu::SINGLE_ENVELOPE_OVERHEAD`), so one packet carries 391
   bytes of plaintext (`ENCRYPTED_MDU`).
 - The key needs both halves. Breaking X25519 yields `x_ss` but not
   `pair_key`.
@@ -712,8 +728,10 @@ path that opens it.
 Link frames are `flags(1) ‖ AEAD wire`, with:
 
 - key = HKDF(link session key, info = `"min-link-aead-v2"`, L = 32);
-- `aad_context = link_id(16) ‖ direction(1) ‖ flags(1)`;
-- direction `0` for the initiator and `1` for the responder.
+- `aad_context = link_id(16) ‖ direction(1) ‖ flags(1) ‖ context(1)`;
+- direction `0` for the initiator and `1` for the responder;
+- `context` is the context byte of the packet that carries the frame, so a
+  sealed packet relabelled with another context does not open.
 
 How the link key becomes hybrid is specified in
 [link-pq-upgrade.md](link-pq-upgrade.md).
@@ -762,11 +780,32 @@ key = HKDF(ikm = x25519_ss ‖ mlkem_ss, info = dest_hash ‖ "min-offline-seal-
 Envelope:
 
 ```
-0xC0 ‖ ver(1) ‖ dest_hash(24) ‖ eph_x25519_pub(32) ‖ mlkem_ct(1568) ‖ AEAD wire (§8.1)
+0xC0 ‖ ver(1) ‖ dest_hash(24) ‖ eph_x25519_pub(32) ‖ mlkem_ct(1568) ‖ AEAD wire (§8.1) [ ‖ delete_commit(16) ] [ ‖ stamp(32) ]
 aad_context = eph_x25519_pub ‖ mlkem_ct
 ```
 
-- `ver` is 3, or 4 when a 32-byte proof-of-work stamp is attached.
+| `ver` | `dest_hash` holds | Tail |
+|---|---|---|
+| 3 | The recipient's address | none |
+| 4 | The recipient's address | A 32-byte proof-of-work stamp (`ENVELOPE_STAMP_LEN`) |
+| 7 | A mailbox address of the pair, new every day (`min_crypto::rendezvous::mailbox_addr`) | A 16-byte delete commitment (`MAILBOX_DELETE_COMMIT_LEN`) |
+| 8 | As version 7 | The delete commitment, then the stamp |
+
+- Versions 1, 2, 5 and 6 are burned: a decoder MUST reject them, and they are not
+  reused.
+- A message left on a storage node for a contact goes as version 7 or 8, so the
+  node does not learn whose mail it holds. Without a shared secret there is no
+  mailbox, and nothing is left on the node.
+- For versions 7 and 8 the KDF `info` takes the mailbox address as `dest_hash`.
+- The delete commitment binds the envelope to a key that only its sender and its
+  recipient can derive from the envelope's KEM secret:
+
+  ```
+  delete_key    = HKDF(ikm = key,        info = "min-mailbox-delete-key-v1",    L = 16)
+  delete_commit = HKDF(ikm = delete_key, info = "min-mailbox-delete-commit-v1", L = 16)
+  ```
+
+  The storage node erases the envelope only for whoever shows `delete_key`.
 - The `info` tag `"min-offline-seal-v1"` differs from the link tag, so a
   ciphertext cannot be replayed across the two protocols.
 - Tampering with `mlkem_ct` changes the decapsulated secret through ML-KEM's
@@ -788,9 +827,12 @@ in [prekey-rotation.md](prekey-rotation.md).
   - The DEK is 32 bytes.
   - Version 1 (a Token: AES-256-CBC + HMAC-SHA256 with a 64-byte key) is not
     read; `unseal` rejects it as an unsupported version.
-  - Domains keep uses apart: `"min-identity-at-rest-v1"` for the identity,
-    `"min-store-blob-v1"` for store columns, and `"min-store-own-prekeys-v1"`
-    for the prekey sidecar.
+  - Domains keep uses apart, for example `"min-identity-at-rest-v1"` for the
+    identity, `"min-store-blob-v1"` for store columns, and
+    `"min-store-own-prekeys-v1"` for the prekey sidecar.
+- **Message database**: with a DEK the whole `messages.db` is also encrypted by
+  SQLCipher, under a key derived from the DEK (domain
+  `"min-store-sqlcipher-v1"`). Without a DEK it is plain SQLite.
 - **Android**: a random 32-byte DEK is wrapped by an AES-256-GCM key in
   AndroidKeyStore. That key is non-exportable and does not require user
   authentication.
@@ -804,7 +846,7 @@ in [prekey-rotation.md](prekey-rotation.md).
 |---|---|---|
 | Address width | 16 bytes | 24 bytes (`ADDRESS_LEN`) |
 | Identity hash input | `X25519_pub ‖ Ed25519_pub` | also the ML-DSA-65 key |
-| Announce | Carries public key, optional ratchet key, signature | Slim layout (§6). No ratchet key, no PQ material |
+| Announce | Carries public key, optional ratchet key, signature | Slim layout (§6). No ratchet key, no PQ material. A person's node does not announce at all |
 | Announce with changed key for known address | Rejected | Route not updated (core-key pinning). With a known ML-DSA key the address is recomputed and a mismatch is rejected |
 | Identity encryption | AES-CBC Token (+ AES-128 fallback) | Single packets go under the pair envelope (§8.2): XChaCha20-Poly1305 under suite tag `0x02`, keyed by a fresh X25519 exchange and a pair secret carried once under ML-KEM-1024; classic removed |
 | Destination ratchets (`RATCHET_*`) | Present | Not ported. Forward secrecy comes from MLS sessions, from signed prekey rotation, and from pairs that expire with the prekey slot that carried them (§8.2) |
@@ -839,18 +881,18 @@ in [prekey-rotation.md](prekey-rotation.md).
 | Identity types, hash, stored form, ML-DSA derivation and verify | `min_identity::{PrivateIdentity, PublicIdentity, mldsa_verify}` in [crates/min-identity/src/lib.rs](../../crates/min-identity/src/lib.rs) |
 | X25519 checks | `min_identity::x25519_shared_is_contributory`; degenerate-key check in `PublicIdentity::from_bytes` |
 | Address equation | `min_identity::{Destination, compute_destination_hash_from_name_hash}` |
-| Recovery phrase | `min_identity::mnemonic::{ENTROPY_LEN, ENTROPY_LEN_HS, derive_seeds}` in [crates/min-identity/src/mnemonic.rs](../../crates/min-identity/src/mnemonic.rs) |
+| Recovery phrase | `min_identity::mnemonic::{PHRASE_ENTROPY_LEN, PHRASE_WORDS, derive_seeds}` in [crates/min-identity/src/mnemonic.rs](../../crates/min-identity/src/mnemonic.rs) |
 | Identity file | [crates/min-identity/src/storage.rs](../../crates/min-identity/src/storage.rs) |
 | Suite tags | `min_crypto::suite::{SUITE_TAG_XCHACHA_PQ_HYBRID, SUITE_TAG_CLASSIC_RNS_CBC, CryptoSuite}` |
 | AEAD | `min_crypto::aead::{AEAD_NONCE_LEN, AEAD_TAG_LEN, AEAD_MIN_WIRE_LEN}` |
 | HKDF | `min_crypto::hkdf_kdf` |
 | Pair envelope | `min_crypto::pair_envelope::{PAIR_SEED_LEN, PAIR_ID_LEN, PAIR_ENVELOPE_OVERHEAD, PAIR_ACK_LEN, seal, open, pair_ack}`; budget `min_packet::mtu::{SINGLE_ENVELOPE_OVERHEAD, ENCRYPTED_MDU}` |
 | Pair transfer, lifetime, registry | `min_ratchet::pair_secret::{PAIR_BODY_MAGIC, PAIR_BODY_VER, PAIR_CLOCK_SKEW_SECS, PAIR_LIFETIME_SECS, prekey_fits_pair}`; `min_ratchet::pair_registry::{INBOUND_PAIR_MAX, INBOUND_PAIRS_PER_SENDER}` |
-| Pair on the node | `min_node::pair_send` (seal funnel), `min_node::pair_intake` (taking a transfer), `open_under_pair` in [crates/min-node/src/handlers.rs](../../crates/min-node/src/handlers.rs) |
+| Pair on the node | `min_node::pair::send` (seal funnel), `min_node::pair::intake` (taking a transfer), `open_under_pair` in [crates/min-node/src/handlers/data.rs](../../crates/min-node/src/handlers/data.rs) |
 | Link encryption | `min_crypto::link` |
 | At-rest sealing | `min_crypto::at_rest::DEK_LEN`, [crates/min-crypto/src/at_rest.rs](../../crates/min-crypto/src/at_rest.rs); prekey sidecar domain `min_store::cells::OWN_PREKEYS_DOMAIN` |
 | Announce | `min_packet::announce::{MIN_ANNOUNCE_LEN_HEADER1, MAX_APP_DATA_LEN, CONTEXT_NONE, CONTEXT_PATH_RESPONSE}` in [crates/min-packet/src/announce.rs](../../crates/min-packet/src/announce.rs) |
-| Core-key pinning | `pinned_core_key` in [crates/min-node/src/handlers.rs](../../crates/min-node/src/handlers.rs) |
+| Core-key pinning | `pinned_core_key` in [crates/min-node/src/handlers/announce.rs](../../crates/min-node/src/handlers/announce.rs) |
 | PQ bundle wire | `min_ratchet::pq_bundle::{PQ_BUNDLE_REQUEST_PREFIX, PQ_BUNDLE_REQUEST_VER, PQ_BUNDLE_SPLIT_VER, PQ_BUNDLE_PART_A_PREFIX, PQ_BUNDLE_PART_B_PREFIX, PQ_BUNDLE_PART_A_WIRE_LEN, PQ_BUNDLE_PART_B_VER, PQ_BUNDLE_PART_B_WIRE_LEN, PQ_BUNDLE_SPLIT_REQUEST_WIRE_LEN, FRESHNESS_LEN, VALID_UNTIL_LEN, SPK_X25519_LEN, PQ_BUNDLE_CACHED_PREFIX, PQ_BUNDLE_CACHED_WIRE_LEN, PQ_BUNDLE_BUSY_PREFIX, PQ_BUNDLE_BUSY_WIRE_LEN, PqBundleWant, PqBundleCached}` |
 | PQ bundle on the node, intro card | `min_node::pq_bundle_session::{PQ_BUNDLE_PULL_TTL, PQ_BUNDLE_PULL_HARD_TTL, own_bundle_dest, bind_verified_part_a, bind_verified_part_b, INTRO_CARD_MAGIC, INTRO_CARD_VER, INTRO_CARD_NAME_MAX, bind_verified_intro_card}` |
 | Eager part B switch | `min_node::config::DEFAULT_PQ_BUNDLE_EAGER_PREKEY` |
@@ -859,5 +901,5 @@ in [prekey-rotation.md](prekey-rotation.md).
 | Serve limits | `min_node::bundle_serve`; defaults `min_node::config::DEFAULT_BUNDLE_SERVE_*` |
 | Asking a group member | `min_node::member_pull`; node side in [crates/min-node/src/node/bundle_relay.rs](../../crates/min-node/src/node/bundle_relay.rs) |
 | PQXDH | `min_ratchet::pqxdh::{PQXDH_INFO, PQXDH_WIRE_VERSION, PQXDH_BUNDLE_WIRE_LEN, PQXDH_RESPONSE_WIRE_LEN, LINK_HANDSHAKE_CONTEXT_LEN, OFFLINE_SEAL_INFO, OFFLINE_MLKEM_KEYGEN_INFO, derive_static_mlkem_from_seed}` |
-| Offline envelope | `min_ratchet::offline_envelope`; `min_crypto::propagation::{PROPAGATION_ENVELOPE_PREFIX, PROPAGATION_ENVELOPE_VER_PQ, PROPAGATION_ENVELOPE_VER_PQ_STAMPED, ENVELOPE_STAMP_LEN}` |
+| Offline envelope | `min_ratchet::offline_envelope`; `min_crypto::propagation::{PROPAGATION_ENVELOPE_PREFIX, PROPAGATION_ENVELOPE_VER_PQ, PROPAGATION_ENVELOPE_VER_PQ_STAMPED, PROPAGATION_ENVELOPE_VER_MAILBOX, PROPAGATION_ENVELOPE_VER_MAILBOX_STAMPED, ENVELOPE_STAMP_LEN, MAILBOX_DELETE_COMMIT_LEN}` |
 | Tests | `crates/min-identity/src/lib.rs` (tests module), `crates/min-ratchet/src/pq_bundle.rs` (layout and cutover tests), `crates/min-node/src/pq_bundle_session.rs` (intro card tests) |
