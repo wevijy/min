@@ -5,7 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * TASK-633 п.4: with the camera refused for good, "Allow camera" did
+ * TASK-633: with the camera refused for good, "Allow camera" did
  * nothing — the system answers "no" at once and shows no question. The
  * answer without a rationale leads to the settings; a refusal the system
  * still asks about keeps the request, and "yes" runs the camera (controls).

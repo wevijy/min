@@ -260,7 +260,7 @@ fn offline_recipient_turns_lost_red() {
 /// `WaitingForPeer`/`Sending` every 10–60 s for over 240 s, while the
 /// recipient counts 7 failed ratchet receives and 1 exhausted ratchet
 /// handshake, and Link data is dropped for want of a session (288 times on
-/// node 2, 464 on relay 3). The counters are named in the TASK-364 file;
+/// node 2, 464 on relay 3). The counters are named in TASK-364;
 /// this test asserts delivery, not them.
 ///
 /// TASK-371 named the mechanism: the responder dropped its handshake during

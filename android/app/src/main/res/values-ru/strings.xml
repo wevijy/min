@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- RU. Копи из Min.html MIN_COPY.ru.A. -->
+<!-- RU. -->
 <resources>
     <string name="app_name">Min</string>
 
@@ -415,7 +415,7 @@
     <string name="msg_status_failed">Не доставлено</string>
     <string name="msg_status_waiting">Ждёт получателя</string>
     <string name="msg_status_awaiting_transport">Ждёт связи</string>
-    <!-- Единица 11: закрепление чата вверху ленты (device-local). -->
+    <!-- Закрепление чата вверху ленты (device-local). -->
     <string name="saved_title">Избранное</string>
     <string name="chat_draft_prefix">Черновик:</string>
     <string name="saved_open">Избранное</string>
@@ -425,7 +425,7 @@
     <string name="forward_file_not_here">Сначала скачайте файл, чтобы переслать его</string>
     <string name="forward_failed">Не удалось переслать сообщение</string>
     <string name="forward_done">Переслано</string>
-    <!-- Единица 13: поиск внутри чата -->
+    <!-- Поиск внутри чата -->
     <string name="chat_search_cd">Поиск в чате</string>
     <string name="chat_menu_cd">Меню чата</string>
     <string name="chat_search_hint">Искать в этом чате</string>
@@ -799,7 +799,7 @@
     <string name="nfc_service_description">Визитка Min</string>
     <string name="nfc_aid_group_description">Обмен визитками Min, когда телефоны приложены друг к другу</string>
     <string name="nfc_title">Приложить телефоны</string>
-    <!-- TASK-398: обмен в одно касание (артборд Exchange). -->
+    <!-- TASK-398: обмен в одно касание. -->
     <string name="nfc_ready_title">Приложите телефоны друг к другу</string>
     <string name="nfc_ready_body">Приложите телефоны задними сторонами. Вы оба окажетесь друг у друга в контактах. На втором телефоне тоже должен быть открыт этот экран.</string>
     <string name="nfc_running_title">Держите телефоны рядом</string>
@@ -1091,7 +1091,7 @@
     <string name="backup_with_files_sub">Ещё %1$s к копии</string>
     <string name="backup_with_files_sub_unknown">Без них после восстановления файлы будут удалены с телефона</string>
     <string name="backup_restored_missing">Восстановлено. Файлов не было в копии: %1$d</string>
-    <!-- TASK-676: чаты, контакты и карточка собеседника по новому дизайну (страница chats-v1). -->
+    <!-- TASK-676: чаты, контакты и карточка собеседника по новому дизайну. -->
     <string name="chats_empty_title_direct">Здесь будут ваши чаты</string>
     <!-- TASK-690/570: на пустых «Чатах» — только «кто-то рядом / никого». -->
     <string name="chats_empty_near">Рядом есть кто-то с Min. Обменяйтесь визитками — кнопка ниже</string>

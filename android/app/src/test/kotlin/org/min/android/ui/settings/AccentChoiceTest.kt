@@ -32,7 +32,7 @@ import org.robolectric.RuntimeEnvironment
  * Measured on the emulator before this test (2026-12-16, `min_test`): 6 of 6
  * taps in the light theme and 5 of 5 in the dark changed the primary to the
  * picked swatch, and light → dark → light kept the index. The pick applies;
- * what the user saw is the palette (see the task notes), so this test pins
+ * what the user saw is the palette, so this test pins
  * the behaviour rather than catching a fault.
  */
 @RunWith(RobolectricTestRunner::class)

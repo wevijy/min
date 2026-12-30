@@ -17,7 +17,7 @@ import kotlin.random.Random
  *
  * Robolectric NATIVE graphics runs Skia's real PNG encoder, so the full-colour rungs
  * here are the same code as on the device, but their sizes are not the device's
- * numbers (those come from the emulator, see the task file). The point of the test is
+ * numbers (those come from the emulator). The point of the test is
  * the frame that defeats every full-colour rung: uniform noise.
  */
 @RunWith(RobolectricTestRunner::class)

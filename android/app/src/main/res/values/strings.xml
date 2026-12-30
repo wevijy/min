@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- EN (default). Copy from Min.html MIN_COPY.en.A. -->
+<!-- EN (default). -->
 <resources>
     <string name="app_name">Min</string>
 
@@ -411,7 +411,7 @@
     <string name="msg_status_failed">Not delivered</string>
     <string name="msg_status_waiting">Waiting for recipient</string>
     <string name="msg_status_awaiting_transport">Waiting for a connection</string>
-    <!-- Unit 11: pinning a chat to the top of the list (device-local). -->
+    <!-- Pinning a chat to the top of the list (device-local). -->
     <string name="saved_title">Saved</string>
     <!-- TASK-572: the chat row of a chat with an unsent draft, before its text. -->
     <string name="chat_draft_prefix">Draft:</string>
@@ -422,7 +422,7 @@
     <string name="forward_file_not_here">Download the file first to forward it</string>
     <string name="forward_failed">Could not forward the message</string>
     <string name="forward_done">Forwarded</string>
-    <!-- Unit 13: in-chat search -->
+    <!-- In-chat search -->
     <string name="chat_search_cd">Search in chat</string>
     <string name="chat_menu_cd">Chat menu</string>
     <string name="chat_search_hint">Search this chat</string>
@@ -796,7 +796,7 @@
     <string name="nfc_service_description">Min contact card</string>
     <string name="nfc_aid_group_description">Exchange Min contact cards by holding two phones together</string>
     <string name="nfc_title">Tap phones</string>
-    <!-- TASK-398: the exchange in one tap (artboard Exchange). -->
+    <!-- TASK-398: the exchange in one tap. -->
     <string name="nfc_ready_title">Hold the phones together</string>
     <string name="nfc_ready_body">Put the phones back to back. You both end up in each other\'s contacts. The other phone needs this screen open too.</string>
     <string name="nfc_running_title">Keep the phones together</string>
@@ -1079,7 +1079,7 @@
     <string name="backup_with_files_sub">%1$s more in the backup</string>
     <string name="backup_with_files_sub_unknown">Without them, files will be missing from the phone after a restore</string>
     <string name="backup_restored_missing">Restored. Files not in the backup: %1$d</string>
-    <!-- TASK-676: chats, contacts and the contact card redesigned (design page chats-v1). -->
+    <!-- TASK-676: chats, contacts and the contact card redesigned. -->
     <string name="chats_empty_title_direct">Your chats will be here</string>
     <!-- TASK-690/570: the empty Chats say only "someone nearby / nobody". -->
     <string name="chats_empty_near">Someone with Min is nearby. Swap cards — the button is below</string>

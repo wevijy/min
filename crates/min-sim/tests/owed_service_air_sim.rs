@@ -11,7 +11,7 @@
 //! - Thirty contacts that never come back, each owed one message: the path
 //!   requests the owing node sends in the first hour and in the second.
 //!
-//! The numbers are printed for the task file; the asserts hold the bounds
+//! The numbers are printed; the asserts hold the bounds
 //! the design names.
 
 #![allow(clippy::print_stdout)]
@@ -386,7 +386,7 @@ async fn the_worst_case_air_of_a_peer_that_never_proves() {
         rows.iter().all(|(_, l)| l.sent && l.tries >= 7),
         "execution: every row went 1 + 6 times in the first hour or more"
     );
-    // The design's bounds (task file): 105 KB the first hour, 15 KB an hour
+    // The design's bounds: 105 KB the first hour, 15 KB an hour
     // after it, a peer.
     assert!(first.1 <= 105_000, "first hour {} B", first.1);
     assert!(second.1 <= 15_000, "second hour {} B", second.1);

@@ -1088,8 +1088,8 @@ impl LinkRegistry {
     /// initiator probes on the scale of the Link's RTT, so a peer that
     /// restarted and forgot the Link is found out in seconds, not in 725 s.
     /// An idle Link keeps the long keepalive: probes on a Link that carries
-    /// nothing cost the narrow channel more than they save (measured in the
-    /// task file). The first send of a wait sets the mark; later ones keep it.
+    /// nothing cost the narrow channel more than they save (measured).
+    /// The first send of a wait sets the mark; later ones keep it.
     pub fn note_awaiting_reply(&mut self, link_id: &[u8; 16], at: Instant) {
         if let Some(s) = self.sessions.get_mut(link_id) {
             s.awaiting_reply_since.get_or_insert(at);

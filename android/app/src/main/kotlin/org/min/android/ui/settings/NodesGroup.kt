@@ -176,7 +176,7 @@ internal fun NodesGroup(
     var nodes by remember { mutableStateOf(app.nodeAddresses) }
     // An installation that went on without its screen adds to the list by itself.
     LaunchedEffect(setup) { if (setup is NodeSetupState.Ready) nodes = app.nodeAddresses }
-    // TASK-633 п.9: the dialog and its text outlive a rotation.
+    // TASK-633: the dialog and its text outlive a rotation.
     val addNode = rememberKeptInput("add-node")
     // TASK-718: the opened link the add dialog shows. Plain `remember`: the
     // link names a server and its key, which stay off the saved-state Bundle

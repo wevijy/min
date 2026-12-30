@@ -114,8 +114,7 @@ class AccentPaletteTest {
      * TASK-814 AC#2: both bubbles stand out from every wallpaper, for every
      * accent (my bubble follows it): at 3:1 in the light theme; in the dark
      * one at [DARK_BUBBLE_ON_WALLPAPER], the user's choice of dark wallpapers.
-     * "None" is the theme's own page, not a wallpaper; its numbers are in the
-     * task notes.
+     * "None" is the theme's own page, not a wallpaper.
      *
      * TASK-815 AC#2 (decided 2026-12-17): five colours besides "None" — warm,
      * cool, green, lilac, pink — of one lightness and chroma per theme, the

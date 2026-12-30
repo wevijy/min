@@ -2293,7 +2293,7 @@ fn outbox_row_len(store: &Store, id: i64) -> (u64, usize) {
 /// the delete frees no less than shown. The row keeps its frame here (its
 /// status is set directly, as a row delivered before TASK-858 is): the
 /// screen counts it and the delete takes it with the photo (the numbers of
-/// the first run, before the frame was counted, are in the TASK-858 file).
+/// the first run, before the frame was counted, are in TASK-858).
 #[test]
 fn deleting_a_sent_photo_frees_what_the_screen_showed_every_column_counted() {
     let scene = Scene::new("inline-frame");

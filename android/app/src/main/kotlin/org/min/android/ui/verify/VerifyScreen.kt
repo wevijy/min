@@ -115,7 +115,7 @@ fun VerifyScreen(
     var verified by rememberSaveable {
         mutableStateOf(nodeVm.contacts.isContactVerified(peerHashHex))
     }
-    // TASK-633 п.3: the other side's QR is scanned from here; a QR scan of
+    // TASK-633: the other side's QR is scanned from here; a QR scan of
     // this contact verifies it.
     var scanning by rememberSaveable { mutableStateOf(false) }
     if (scanning) {
@@ -528,7 +528,7 @@ internal fun PeerChecks(
     addresses()
 }
 
-/** TASK-633 п.3: "Scan their code" — the other half of the in-person check. */
+/** TASK-633: "Scan their code" — the other half of the in-person check. */
 @Composable
 internal fun VerifyScanButton(onScan: () -> Unit) {
     TonalButton(

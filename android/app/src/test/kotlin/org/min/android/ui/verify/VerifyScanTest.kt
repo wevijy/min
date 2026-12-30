@@ -14,7 +14,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
 /**
- * TASK-633 п.3: the banner "check via QR when you meet" led to a screen
+ * TASK-633: the banner "check via QR when you meet" led to a screen
  * with our QR only; the other side's QR could not be scanned from it. The
  * screen now carries "Scan their QR", which opens the card sheet on Scan.
  */

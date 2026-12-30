@@ -721,7 +721,7 @@ internal fun DirectRow(
                 }
                 // TASK-676 (decision 3): the other three are about a peer, and
                 // Saved has none — on it Delete erased every note and Block hid
-                // Saved from the list (the task file has the code path).
+                // Saved from the list.
                 if (!saved) {
                     SheetAction(
                         icon = MinIcons.Edit,

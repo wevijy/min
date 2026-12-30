@@ -641,7 +641,7 @@ async fn a_pull_over_a_relay_that_lost_the_keys_ends() {
 
 /// TASK-766: runs of one seed in the determinism test. Three, not two: on
 /// the code before the cure no three runs of seed 2 in one process
-/// coincided (0 of 12 triples, arm A0 in the TASK-766 task file).
+/// coincided (0 of 12 triples).
 const SAME_SEED_RUNS: usize = 3;
 
 /// TASK-766 AC#2: one seed gives the same numbers in every run of one
@@ -653,7 +653,7 @@ const SAME_SEED_RUNS: usize = 3;
 /// nearest its bound in [`a_pull_does_not_ride_a_link_that_stopped_answering`],
 /// and seed 10, where receivers on two Links ask again in one tick.
 ///
-/// What the numbers hung on, measured by arms (TASK-766 task file): the
+/// What the numbers hung on, measured by arms (TASK-766): the
 /// jitter of the delivery backoff, the order the node loop picks ready arms
 /// in, the order of the Links whose receivers ask again (a map's) and the moment
 /// blocking work wakes the loop (an OS thread's). The crypto layer's

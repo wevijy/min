@@ -6,7 +6,7 @@
 //! opens both: A kept the key, the card, the seq, the members and the post;
 //! B kept the content keys.
 //!
-//! Counterfactual (run by hand, recorded in the task file): without the
+//! Counterfactual (run by hand): without the
 //! restore at node start, post 2 is refused as of a channel not hosted.
 //!
 //! S8 reader sketches: A hosts a public channel, B pulls and A

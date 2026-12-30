@@ -95,7 +95,7 @@ fn failed_send(dir: &Path, send_id: &str) -> i64 {
     id
 }
 
-/// П.1: "Send again" with no node revives the row, as a fresh send queues
+/// "Send again" with no node revives the row, as a fresh send queues
 /// one: the next start sends it, and the bubble can say "waiting for a
 /// network" instead of "not sent".
 #[test]
@@ -135,7 +135,7 @@ fn sealed_file(dir: &Path) -> [u8; 32] {
     sealed.file_id
 }
 
-/// П.3: the cross pressed with no node holds after the next start: neither
+/// The cross pressed with no node holds after the next start: neither
 /// the download nor the upload is in the list the start resumes.
 #[test]
 fn a_cancel_with_no_node_survives_the_next_start() {

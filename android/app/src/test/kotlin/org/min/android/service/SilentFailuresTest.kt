@@ -20,7 +20,7 @@ class SilentFailuresTest {
 
     private val size = 10_000_000L
 
-    /** П.1: nothing but an unreadable source is "could not read the file". */
+    /** Nothing but an unreadable source is "could not read the file". */
     @Test
     fun a_failed_import_names_its_cause() {
         assertEquals(
@@ -42,7 +42,7 @@ class SilentFailuresTest {
         )
     }
 
-    /** П.2: "the phrase is unavailable" only when there is no phrase. */
+    /** "The phrase is unavailable" only when there is no phrase. */
     @Test
     fun mnemonic_unavailable_only_on_not_found() {
         assertEquals(
@@ -60,7 +60,7 @@ class SilentFailuresTest {
     }
 
     /**
-     * П.6: a failed count is not "no files on this phone", and a failed
+     * A failed count is not "no files on this phone", and a failed
      * clear leaves the bubbles as they were (the screen says it freed
      * nothing).
      */

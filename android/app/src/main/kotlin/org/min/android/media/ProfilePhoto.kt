@@ -26,7 +26,7 @@ import kotlin.math.roundToInt
  * q75, whichever is smaller; ceiling [FULL_PHOTO_MAX_BYTES]. A picture over
  * the ceiling first loses quality, then side, down to 192 px ([fullPhotoLadder]).
  * The sizes are the Android encoder's own (see [encodeAvatar] for why a host
- * number does not count); the device measurement is in the task file.
+ * number does not count).
  */
 const val FULL_PHOTO_SIDE = 256
 

@@ -10,7 +10,7 @@ import org.junit.Test
  * TASK-402 AC #2, the ceiling rule (decision 2026-12-17): 256 px q75 in the
  * smaller of WebP and JPEG; over the ceiling, quality goes down first, then
  * the side, to 192; nothing under the ceiling even there is no photo. The
- * codec is a stand-in here; the device's sizes are in the task file.
+ * codec is a stand-in here: its sizes are not the device's.
  */
 class FullPhotoLadderTest {
 

@@ -21,7 +21,7 @@
 //!
 //! The restored A's clock runs on from the scene's, as a phone's does across
 //! a restore: the clock is what numbers the post past the lost ones.
-//! Counterfactual (run by hand, recorded in the task file): with the restored
+//! Counterfactual (run by hand): with the restored
 //! A's clock back at the scene's start, before the lost posts, the post is
 //! numbered one past the snapshot's last seq, under B's cursor, and neither
 //! source serves it.

@@ -14,7 +14,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /**
- * TASK-633 п.9: a rotation closed "Add node" and "Edit message" with what
+ * TASK-633: a rotation closed "Add node" and "Edit message" with what
  * was typed in them — both lived in `remember`, which a recreated activity
  * starts afresh. The restore here rebuilds the composition the same way;
  * the plain `remember` beside it is the live control that loses its value.

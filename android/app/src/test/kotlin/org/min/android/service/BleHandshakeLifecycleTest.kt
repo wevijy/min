@@ -11,7 +11,7 @@ import org.junit.Test
 /**
  * TASK-461 review: the decisions around the handshake that live in the GATT
  * callbacks, extracted so a JVM test reaches them. Each hand was run red
- * against the pre-fix body (recorded in the task file):
+ * against the pre-fix body:
  * - [answerThenAct] acted before answering (the notify of AUTH_RESPONSE went out
  *   ahead of the write response);
  * - [handshakeWriteStatus] answered success to a refused step;

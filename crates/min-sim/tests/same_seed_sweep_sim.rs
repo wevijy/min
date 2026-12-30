@@ -5,7 +5,7 @@
 //! TASK-766 made one seed give one set of numbers on `link_mtu_reroute_sim`
 //! (`one_seed_gives_the_same_numbers_in_every_run`); the sources of the same
 //! class that scene never met are held here, each on a scene that meets it,
-//! measured by arms first (TASK-767 task file: with every cure in place a
+//! measured by arms first (TASK-767: with every cure in place a
 //! scene is one timeline in 6 fresh processes x 3 runs; with one cure taken
 //! back, 6 different):
 //!

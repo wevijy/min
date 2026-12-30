@@ -18,7 +18,7 @@ import org.junit.Test
  * order this build's central queues is its own hand
  * ([the_central_order_of_this_build_goes_one_by_one]).
  *
- * Counterfactual arm (run by hand, recorded in the task file): with the
+ * Counterfactual arm (run by hand): with the
  * wait for the callback removed from `pump`, every test that checks what is
  * issued before a callback goes red.
  */

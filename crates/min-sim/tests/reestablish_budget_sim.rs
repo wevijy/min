@@ -211,7 +211,7 @@ async fn week_50() {
 }
 
 /// TASK-385 AC#1: retries a day per queue size, read against the outcomes
-/// pre-registered in the task.
+/// set before the run.
 async fn day(texts: u64, redrive: RedriveOnAnnounce) {
     let started = std::time::Instant::now();
     let seen = handshakes(texts, Duration::from_secs(24 * 3600), redrive).await;

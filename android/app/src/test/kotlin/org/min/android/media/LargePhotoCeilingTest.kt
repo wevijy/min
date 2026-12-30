@@ -16,8 +16,8 @@ import kotlin.random.Random
  * Uniform noise is the hardest square for both codecs; under the
  * provisional 128 KiB it fitted no rung of the ladder and the contact saw
  * only the 256 px photo. Robolectric NATIVE runs Skia's real encoders, so
- * the codec is the device's, its byte counts not exactly (the device
- * measurement is in the task file: 1024 q75 noise, WebP 647 150 B).
+ * the codec is the device's, its byte counts not exactly (measured on a
+ * device: 1024 q75 noise, WebP 647 150 B).
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)

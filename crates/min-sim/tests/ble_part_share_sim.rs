@@ -29,7 +29,7 @@
 //! the gap is parts sent twice. The receiver counts each second copy of a
 //! part it asked again (`resource_rx_premature_after_*`), and the parts of
 //! the file on the wire are exactly the parts the segments need plus those.
-//! Why they were asked twice is told in the task file: in this simulator a
+//! Why they were asked twice: in this simulator a
 //! packet's delay depended only on its own length, so the sender's hashmap
 //! update (shorter than a part) overtook the parts sent before it, and the
 //! receiver asked again for the parts still in flight. TASK-705 made an

@@ -867,7 +867,7 @@ async fn measure_pull_time() {
 /// ≈ 960 KiB, and BLE takes 35–55 s over one: before, the bubble stood at
 /// 0 % through the first of them, and a file smaller than a segment showed
 /// no progress at all before it was done. Thresholds registered before the
-/// fix (task file, "Исполнитель 2026-10-21").
+/// fix.
 const FIRST_PROGRESS_MAX_MS: u64 = 10_000;
 /// The longest the bubble may go without a progress event, from the first
 /// to `Done`, while parts of the pull cross. A span with no part delivered
