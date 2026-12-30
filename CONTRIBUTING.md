@@ -71,10 +71,10 @@ of the same scene with one lever moved. "It should be better now" is not a
 result. For anything statistical, run enough seeds that the difference is not
 noise, and pin the numbers in the commit message.
 
-**Check the premise before writing the fix.** Bug reports — including ones in
-this repository's own backlog — are frequently right about the symptom and
-wrong about the cause. If the mechanism described cannot exist in the code as
-written, say so and correct the record; that is a complete contribution.
+**Check the premise before writing the fix.** Bug reports — ours included —
+are frequently right about the symptom and wrong about the cause. If the
+mechanism described cannot exist in the code as written, say so and correct
+the record; that is a complete contribution.
 
 **Keep the diff surgical.** Change what the task requires. Do not reformat
 adjacent code, do not rename things you happen to dislike, and do not fix
