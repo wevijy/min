@@ -55,6 +55,33 @@ echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
 JNI_OUT="${3:-$WORKSPACE_ROOT/android/min-core/src/main/jniLibs}"
 mkdir -p "$JNI_OUT"
 
+# A release does not say whose computer built it (check-build-paths.py). Rust
+# paths are renamed by the compiler. OpenSSL keeps the directory it was built in,
+# and no flag renames that, so the target directory gets a second name without a
+# home in it: one per tree, since two trees never share a target.
+if [ "$MODE" = "release" ]; then
+  flags="${CARGO_ENCODED_RUSTFLAGS:-}"
+  for rename in "$HOME=/builder" "$WORKSPACE_ROOT=/min" \
+    "${CARGO_HOME:-$HOME/.cargo}=/cargo" "${RUSTUP_HOME:-$HOME/.rustup}=/rustup"; do
+    flags+="${flags:+$'\x1f'}--remap-path-prefix=$rename"   # the last match wins
+  done
+  export CARGO_ENCODED_RUSTFLAGS="$flags"
+  real_target="${CARGO_TARGET_DIR:-$WORKSPACE_ROOT/target}"
+  mkdir -p "$real_target"
+  real_target="$(realpath "$real_target")"
+  # Anybody may write to /var/tmp and the name can be guessed, so whatever is
+  # there already has to be our own link. The sticky bit keeps it ours after.
+  link="${MIN_BUILD_LINKS:-/var/tmp}/min-build-$(stat -c %d-%i "$WORKSPACE_ROOT")"
+  ours() { [ -L "$link" ] && [ "$(stat -c %u "$link")" = "$(id -u)" ]; }
+  if [ -e "$link" ] || [ -L "$link" ]; then
+    ours || { echo "ERR: $link is not a link of yours" >&2; exit 1; }
+  fi
+  ln -sfnT "$real_target" "$link"
+  ours && [ "$(readlink "$link")" = "$real_target" ] ||
+    { echo "ERR: $link was changed by somebody else" >&2; exit 1; }
+  export CARGO_TARGET_DIR="$link"
+fi
+
 # abi-name : rust-triple
 ABI_ARM64="arm64-v8a:aarch64-linux-android"
 ABI_X86_64="x86_64:x86_64-linux-android"
@@ -86,6 +113,7 @@ build_one() {
     [ -n "$strip_bin" ] || { echo "ERR: llvm-strip not found in NDK"; exit 1; }
     "$strip_bin" --strip-unneeded "$JNI_OUT/$abi/libmin_ffi.so"
     echo "    stripped $abi via $strip_bin"
+    python3 "$SCRIPT_DIR/check-build-paths.py" "$JNI_OUT/$abi/libmin_ffi.so"
   fi
 }
 
