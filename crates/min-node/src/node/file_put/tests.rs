@@ -293,7 +293,7 @@ async fn a_price_named_twice_is_worked_once() {
     assert_eq!(s.state.file_uploads.stamp_of(&ID), None);
 }
 
-/// TASK-935 (review of `f95f4558e`): a node that says "upload" and then asks
+/// TASK-935: a node that says "upload" and then asks
 /// a price again is not paid without end: its stamps are counted until the
 /// upload gets further than it ever was, and a segment past the file is no
 /// progress. Control: progress renews the count, so a claim that lapsed on a
