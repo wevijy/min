@@ -8,5 +8,17 @@
 # Skip once with `git push --no-verify`.
 set -uo pipefail
 TREE="$(git rev-parse --show-toplevel)" || exit 0
+
+# A repository with `export-ignore` rules, now or in any past commit, holds
+# files that are not published. Its history never goes to a remote; the
+# published one is made from it separately and has no such rule anywhere.
+while read -r _ local_sha _ _; do
+  case "$local_sha" in *[!0]*) ;; *) continue ;; esac   # all zeros: a deletion
+  marked="$(git log -n 1 --format=%h -S'export-ignore' "$local_sha" -- .gitattributes)" || exit 1
+  if [ -n "$marked" ]; then
+    echo "pre-push: REFUSED: this history holds unpublished files (see $marked)" >&2
+    exit 1
+  fi
+done
 "$TREE/scripts/gate.sh" rust || exit $?
 exec "$TREE/scripts/gate.sh" supply
