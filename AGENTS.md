@@ -59,7 +59,9 @@ scripts/install-arm64.sh                # puts that APK on a phone connected by 
   a device.
 - **Your debug APK does not install over a released one**: the signatures
   differ. Removing the installed app erases its account and messages, so warn
-  the person first and have them write down the 24 recovery words.
+  the person first and have them save a backup (Settings → Account → Backup). It
+  opens with the account password and the 24 words together; the words alone
+  restore nothing.
 
 ## What must not break
 

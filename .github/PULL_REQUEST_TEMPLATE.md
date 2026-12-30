@@ -10,9 +10,7 @@ anything statistical, say how many runs.
 
 ## Checklist
 
-- [ ] `cargo fmt --all --check`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] `cargo test --workspace` (not `-p <crate>` — a narrow run misses breakage)
-- [ ] Android only: `./gradlew assembleDebug testDebugUnitTest lintDebug`, zero lint errors, no baseline added
+- [ ] `scripts/gate.sh rust` ends with `gate: PASS (rust)` on the last commit; CI does not run the tests on a pull request
+- [ ] Android or `crates/min-ffi` only: `scripts/gate.sh android` passes, no lint baseline added
 - [ ] Wire changes only: golden vectors cross-checked
 - [ ] The diff is limited to what the change requires
