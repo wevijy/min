@@ -203,7 +203,7 @@ first, because what is left here needs people who use the app.*
   it — and the owner can also make one public link that works until revoked.
 - ~~**`ONBOARD-1-NFC`**~~ — **done**: exchange by tapping phones, both ways at
   once, checked on two phones on 2026-11-29.
-- ~~**`ONBOARD-2`**~~ — **withdrawn as a task** by decision. Meeting
+- ~~**`ONBOARD-2`**~~ — **withdrawn as a task**. Meeting
   through a propagation node needs the recipient's ML-KEM prekey, and that
   only travels in a bundle from a live peer; the case "one side is attached to
   a node, the other is not, and a stranger can still write" is out of scope.
