@@ -134,6 +134,9 @@ repeat Reticulum's.
   - Hellos are accepted within `CLOCK_WINDOW_SECS` (600 s) of the node's
     clock, with a replay cache.
   - The handshake times out after `HANDSHAKE_TIMEOUT` (20 s).
+  - On its own `n1` is switched off: censors block streams that look random
+    from the first byte as a class. A node gives only `t1` links, and a client
+    refuses a bare `n1` one.
 - **`t1`** (`tls.rs`, `tls_client.rs`, built with the `tls` feature) runs
   `n1` inside TLS.
   - The client pins the node's certificate key (SPKI).
@@ -158,13 +161,13 @@ buffers at most `MAX_PENDING_FRAME` (64 KiB) of an unfinished frame.
 **Sizes.** The protocol MTU is `min_packet::link::RNS_MTU` (500 bytes). The
 usable payload sizes derive from it in `min_packet::mtu`:
 
-- `MDU` is 448 for a single packet;
-- `ENCRYPTED_MDU` is 367 inside the one-packet pair envelope;
-- `LINK_MDU` is 414 inside a Link.
+- `MDU` is 472 for a single packet;
+- `ENCRYPTED_MDU` is 391 inside the one-packet pair envelope;
+- `LINK_MDU` is 438 inside a Link.
 
-A relay grows a packet by one address (`RELAY_GROWTH` = `ADDRESS_LEN`) when
-it rewrites the header to the two-address form. The originator is therefore
-held to `ORIGINATOR_WIRE_MAX` (475), so the relayed packet still fits.
+A relay adds nothing to a packet (`RELAY_GROWTH` is 0): it changes the header
+type and the hop count and does not name itself. The originator is held to
+`ORIGINATOR_WIRE_MAX` (499), which leaves one byte for an IFAC tag.
 
 **Identities and addresses** (`min-identity`):
 
@@ -192,8 +195,10 @@ only.
   (section 3.7), `verify(Some(key))` recomputes the address. From then on an
   announce for that address with other core keys fails verification.
 
-A node announces its own `lxmf.delivery` destination every
-`DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS` (240 s). As in Reticulum, announce
+A node that announces itself, that is a listening server or a storage node,
+sends its own `lxmf.delivery` announce every
+`DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS` (240 s). A person's node does not
+(section 7). As in Reticulum, announce
 traffic is rate-capped at `DEFAULT_ANNOUNCE_RATE_CAP_PERCENT` (2%) of a
 configured capacity, `DEFAULT_ANNOUNCE_CAPACITY_BPS` (1 Mbit/s) by default.
 
@@ -210,12 +215,12 @@ When a sender has no path, it sends a path request to
 requests and packets:
 
 - it increments hops and drops beyond `MAX_HOPS` (128);
-- it rewrites the header to carry its own transport id;
+- it marks the header as relayed and adds no address of its own;
 - it deduplicates path requests by (target, tag).
 
 The Android app writes `mode = "on"` at every start (`MinApp.relayForwarding`),
 so a phone relays within the limits below. Onboarding says so; there is no full
-off (decision of 2026-12-07, TASK-579).
+off.
 
 **The power gate** (`min_node::power`, called from `node/recv.rs`). On a
 node with a battery, `transport.mode = "on"` is not enough. Each relayed
@@ -225,7 +230,8 @@ frame is judged by the interface it would leave through
 - the battery condition must hold: the phone is charging, or the charge
   is above the threshold;
 - BLE and AutoInterface need nothing more;
-- TCP also needs an unmetered network, unless the owner allowed mobile data.
+- TCP over a metered network also needs something left of the daily
+  allowance.
 
 A reading older than `stale_after_mins` (5 minutes) counts as no reading,
 and no reading means no relaying. A node without a battery (the CLI, a
@@ -277,7 +283,7 @@ built or opened.
 ### 3.5 Links
 
 A Link is Reticulum's encrypted, bidirectional session to a destination
-(`min_node::link_state`, `min_crypto::link`, `min_packet::link`).
+(`min_node::link::state`, `min_crypto::link`, `min_packet::link`).
 
 1. The initiator sends a Link request (LR) with an ephemeral X25519 and an
    Ed25519 key.
@@ -285,6 +291,9 @@ A Link is Reticulum's encrypted, bidirectional session to a destination
    Ed25519 key.
 3. Both sides derive a 64-byte session key: HKDF-SHA256 over the X25519
    shared secret, with salt = the 16-byte `link_id` (`derive_session_key`).
+   On a Link opened at a pair's own address (section 5.1) a key made from the
+   pair's secret goes in beside the shared secret
+   (`derive_pair_session_key`), so breaking X25519 alone does not open it.
 4. The AEAD key is derived from the session key under `LINK_AEAD_INFO`
    (`min-link-aead-v2`).
 
@@ -303,7 +312,7 @@ A keep-alive goes every `KEEPALIVE` (360 s); a Link is stale after
 
 **LINK-PQ-UPGRADE.** The LR/LP exchange above is classical. Min makes it
 post-quantum *in place*, before the Link carries anything
-(`min_ratchet::link_upgrade`, node engine `min_node::link_pq` and
+(`min_ratchet::link_upgrade`, node engine `min_node::link::pq` and
 `node/pq_upgrade.rs`). The upgrade runs on packets of context
 `CONTEXT_LINK_PQ_UPGRADE` (0x13):
 
@@ -445,7 +454,7 @@ Identity and bundle rules: [identity.md](spec/identity.md).
 
 ### 3.8 Groups
 
-Groups are MLS groups of two or more members (`min_node::group_session`,
+Groups are MLS groups of two or more members (`min_node::group::session`,
 `GroupRegistry`), with the same MLS ciphersuite. Joining follows the usual MLS
 pattern:
 
@@ -492,9 +501,13 @@ instead of a Link session (`min_ratchet::offline_envelope`):
 ```
 
 The key is a hybrid of X25519 and ML-KEM-1024 against the recipient's current
-prekey from part B. The version is `PROPAGATION_ENVELOPE_VER_PQ` (3), or
-`PROPAGATION_ENVELOPE_VER_PQ_STAMPED` (4) with a 32-byte proof-of-work stamp
-appended (`ENVELOPE_STAMP_LEN`).
+prekey from part B. `dest` is the pair's mailbox address of the day, not the
+recipient's own address: version `PROPAGATION_ENVELOPE_VER_MAILBOX` (7), or
+`PROPAGATION_ENVELOPE_VER_MAILBOX_STAMPED` (8) with a 32-byte proof-of-work
+stamp appended (`ENVELOPE_STAMP_LEN`). Such an envelope also carries a
+commitment to the key that erases it (`MAILBOX_DELETE_COMMIT_LEN`, 16 bytes).
+Versions 3 and 4 are the same envelope under the recipient's own address; the
+node delivers those only to that address's proved owner.
 
 **What the PN sees.** The PN cannot open the envelope. It routes by the outer
 destination, deduplicates by the first 16 bytes of SHA-256 of the envelope,
@@ -516,19 +529,21 @@ outbox row to `stored_on_node`. That is not "delivered": the sender never
 learns whether the recipient has collected it.
 
 **Collecting mail.** A recipient pulls its mail on its own initiative
-(`min_node::propagation_sync`), over an upgraded Client Link:
+(`min_node::propagation::sync`), over an upgraded Client Link:
 
 - it asks on `SYNC_PATH` (`/get`) for a list, then for bodies;
 - each request asks for at most `MAX_SYNC_IDS` (16) ids;
 - one session makes at most `MAX_SYNC_ROUNDS` (8) rounds;
-- bodies come as Resources, and the PN deletes a record when the Resource
-  proof arrives.
+- bodies come as Resources. The PN erases a mailbox envelope only when it is
+  shown the delete key, which only the sender and the recipient can derive
+  from the envelope; one filed under the recipient's own address it deletes
+  when the Resource proof arrives.
 
 **Peer sync** between PNs ([prop-peer-sync.md](spec/prop-peer-sync.md)):
 
 - A PN syncs only with neighbours the operator has allowed (`PeerTable`).
 - Side A walks its queue page by page after the peer's cursor. It first
-  offers the page's ids on `/offer` (`min_node::prop_offer`); the peer answers
+  offers the page's ids on `/offer` (`min_node::propagation::offer`); the peer answers
   with a bitmask of the ones it wants, and only those bodies are pushed, one
   at a time, over the same upload path a client uses. The peer's own queue
   and seen table still catch any duplicate (`min_node::peer_sync`).
@@ -541,8 +556,8 @@ learns whether the recipient has collected it.
 ### 3.10 Channels (broadcast)
 
 A *channel* is a one-to-many feed (design `CHANNEL-DISCOVERY`,
-`min_node::node/channel.rs`, `channel_card.rs`, `channel_post.rs`,
-`channel_member.rs`).
+`min_node::node/channel.rs`, `channel/card.rs`, `channel/post.rs`,
+`channel/member.rs`).
 
 **Hosting.** A host announces the channel's `min.channel` address with a
 `CHANNEL_APP_DATA_TAG` (0x04) pointer. Readers open a Link to it and use
@@ -682,7 +697,7 @@ code's.
      queued once the session is Established.
 
 5. **Size decides the carrier.**
-   - A body up to `min_node::sender::SECURE_BODY_LXMF_MAX` (268 bytes of LXMF,
+   - A body up to `min_node::sender::SECURE_BODY_LXMF_MAX` (292 bytes of LXMF,
      the packet budget minus the MLS overhead, so the packet still crosses a
      relay) goes as one Link packet carrying the MLS ciphertext.
    - A larger body goes as a Resource over the same Link, with the same MLS
