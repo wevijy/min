@@ -36,8 +36,9 @@ The secret scan needs `gitleaks` installed; without it the gate fails.
 
 `pre-commit` runs `scripts/gate.sh fast`: formatting of staged files, a check
 that every `mod X;` has its file **in the git index**, SPDX headers, task
-files, license inventory, and a gitleaks scan of the staged diff. None of it compiles anything —
-about 2.6 seconds. The
+files, metrics no test reads, unseeded randomness in node code, unit tests of
+the scripts, license inventory, a gitleaks scan of the staged diff, and a check
+for weakened tests. None of it compiles anything — about 4 seconds. The
 module check exists because this project commits with explicit paths (the git
 index is shared by everyone working in the same tree), and `git commit -- <path>` will happily
 leave a newly created file untracked — a module declaration then builds fine
@@ -53,7 +54,7 @@ signature, grep the call sites in `crates/*/tests/` too.
 Android changes additionally need:
 
 ```bash
-scripts/gate.sh android   # assembleDebug, unit tests, lintDebug, Compose register ceiling
+scripts/gate.sh android   # assembleDebug, unit tests, lintDebug, Compose register ceiling, APK ABIs
 ```
 
 `lintDebug` must report **zero errors**. Do not add a lint baseline to make it

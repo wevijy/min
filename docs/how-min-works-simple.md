@@ -45,8 +45,8 @@ switch it on in the phone.
 **Your phone carries other people's messages too**, so it helps people who
 cannot reach each other directly. It cannot read them. Min says so at first
 launch; there is no full off, but in "Settings → Network" you can limit it:
-only on the charger or above a battery level you set, and only so much a day
-over mobile data.
+only above a battery level you set (on the charger it always helps), and only
+so much a day over mobile data.
 
 ## 3. How to add a person
 

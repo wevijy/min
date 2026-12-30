@@ -19,7 +19,7 @@ a user or a packager would care about.
 
 ### Added
 
-- `deploy/install.sh` sets a node up on a server with one command: it asks one question, installs a service that survives a reboot, opens the firewall port and shows the QR. The `min-node` menu then shows the link, updates, copies the keys, moves the node, advises on protecting the server and removes it. A lost connection does not leave the node half installed, and a second run gives the link of the node that is already there.
+- `deploy/install.sh` sets a node up on a server with one command: it asks one question, installs a service that survives a reboot, opens the firewall port and shows the QR. The `min-node` menu then shows the link, updates, copies the keys, moves the node, advises on protecting the server and removes it. A lost connection does not leave the node half installed, and a second run gives the link of the node that is already there. Until the first published build of the node it needs a program you built yourself (`--file`).
 - `min serve --show-link` shows the QR code as well as the link.
 - Settings → Network → Add node can put a node on your own server: enter its address and a password or a key, and Min installs the node, adds it to the list and advises how to protect the server. The login, password and key are not kept. It starts working with the first published build of the node; until then the screen says so.
 - A tap on a node in Settings → Network opens its page: change the server and port, share the node as a QR code or a link, keep mail on it, remove it. The list shows how fast a connected node answers and has a switch to connect each one.
@@ -31,6 +31,7 @@ a user or a packager would care about.
 
 ### Changed
 
+- A release is one APK per architecture, and the one for phones is 21 MB instead of 68: it no longer carries the emulator's half, and its libraries are compressed. A 32-bit phone, which Min does not support, is meant to refuse it at install.
 - The app's texts are plainer in both languages and call one thing by one name: a contact card, a node, a node that keeps messages, holding phones together.
 
 ### Fixed

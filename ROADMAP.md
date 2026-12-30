@@ -15,7 +15,7 @@ experience on top of a mesh that needs no carrier, no server, and no account.
 Encryption always on; metadata minimised, and where it cannot be minimised,
 documented honestly.
 
-## Where we are — 2026-12-24
+## Where we are — 2026-12-30
 
 The foundation is built and tested end to end: the Reticulum protocol
 (identity, packet, transport, Link, AutoInterface, IFAC, propagation nodes,
@@ -27,9 +27,12 @@ channels work in the core and are hidden in the app until their addressing is
 rebuilt.
 
 The v1 release cut was worked through as a closed loop of 18 units in
-August 2026, and the last of them shipped avatars over the wire. **What
-remains before the release is the human acceptance run on real phones, the
-release signing key, and a short list of open items.**
+August 2026, and the last of them shipped avatars over the wire. The
+check on real phones was finished on 2026-12-29: two phones, over Bluetooth and
+Wi-Fi, and a node on a server. **What remains before the release is publishing
+the source with its first CI run on GitHub, then the key that signs the APK, and
+the signed APK itself.** Use over mobile internet has not been checked yet; it
+will be, after the release.
 
 **The project goes public with the beta `v0.1.0`** (decision of 2026-12-29):
 the source on GitHub first, then a signed APK in GitHub Releases. The beta
@@ -62,14 +65,15 @@ stays visible is listed in `SECURITY.md`.
 
 **Sequencing decision (2026-08-19):** publication comes *after* basic quality
 confidence, not before it. Releasing a messenger whose users would immediately meet a known
-data-loss defect would cost more trust than an early launch could buy.
+data-loss defect would cost more trust than an early launch could buy. Since
+2026-12-29 the order is: the beta `v0.1.0` first, and what is left of v0.2 after it.
 
 ### v0.1 — Acceptance on the bench
 
 *Goal: two phones and a node run the whole scenario list without a developer
 in the loop.*
 
-1. ~~**`SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`**~~ — **done** (`296ac12`).
+1. ~~**`SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`**~~ — **done**.
    With no transport enabled the node never started, and a sent message was
    stored nowhere at all while the UI promised it would go later. A message
    now lands in the outbox as a row without a frame and is re-issued under the
@@ -91,8 +95,12 @@ in the loop.*
    if it had been measured. What is left is therefore a design question, not a
    cost one, and the acceptance for v1 has to be restated on its own grounds
    rather than inherited from a number that no longer holds.
-4. **Bench acceptance** — the scenario list from the v1 cut, run by a human on
-   two devices plus a node.
+4. ~~**Bench acceptance**~~ — **done** (2026-12-29): the scenario list was run on
+   two phones, and a node on a server was tried as well. One item stayed red
+   and is left for after the release: with Min in the background and the screen
+   off, a Bluetooth connection can still drop and come back. Items that need a
+   computer as the sender were skipped, and mobile internet was not part of the
+   run.
 5. ~~**`UI-TELEGRAM-POLISH-V1`**~~ — **done**: the final pass over the
    screens moved the app onto the project's visual system.
 
@@ -117,13 +125,13 @@ first, because what is left here needs people who use the app.*
   `supply` are wired into `pre-push`.
 - **Depth of the protocol** — the reliability layer stops being shallower than
   the reference:
-  - ~~**`PKT-F2`**~~ — port `cache_request`: **closed as not applicable**
-    (`f77ce3d0`). `cache_request` is addressed by the hash of a packet the
+  - ~~**`PKT-F2`**~~ — port `cache_request`: **closed as not applicable**.
+    `cache_request` is addressed by the hash of a packet the
     requester has not received, and neither available mechanism (LRRTT,
     LINKIDENTIFY) supplies that hash, so the port would serve neither of the
     two consumers named in the backlog line.
-  - ~~**`PKT-F13`**~~ — **done**: `min-channel` is wired to the Link
-    (`a1c5bfce`); no feature opens a channel yet.
+  - ~~**`PKT-F13`**~~ — **done**: `min-channel` is wired to the Link;
+    no feature opens a channel yet.
 
   `PROP-PEER-SYNC-ABSENT` is closed: propagation nodes now peer and push their
   queue to configured peers over a post-quantum-upgraded Link
@@ -137,11 +145,11 @@ first, because what is left here needs people who use the app.*
   oversized group metadata.
 - **AutoInterface interop** — `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED` (the gates that drop such a frame drop
   it without a counter, so "the frame died at gate X" is indistinguishable from
-  "there was no frame"; four gates gained counters in `bfecc85`, four silent
-  drops remain).
+  "there was no frame"; four gates gained counters on 2026-08-25, and four silent
+  drops remained at that count).
   `IFACE-AUTO-SINGLE-INTERFACE-ONLY` is closed: AutoInterface now serves every
   adopted interface from shared receive sockets.
-  `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` closed in `d2ff9ff`. It was measured
+  `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` is closed. It was measured
   first: a node without a segment did not merely parse a segmented neighbour's
   frame, it **relayed it onward** — about 7% of such frames parsed, and with
   `transport.mode = on` the node forwarded them into its own network stripped of
@@ -154,7 +162,7 @@ first, because what is left here needs people who use the app.*
   covers BLE — a third receive path the original brief had missed. Parsing fell
   6.99% → 0.83% and relayed `Data` 610 → 0; the remainder is `PreauthFragment`,
   which is never relayed.
-  `IFAC-SEGMENT-CHOSEN-AT-RANDOM` closed in `707c5fc`: a config naming two
+  `IFAC-SEGMENT-CHOSEN-AT-RANDOM` is closed: a config naming two
   IFAC segments is now refused by name rather than settled by a coin flip
   (20 runs of one binary split 8/12 before the fix, 20/20 byte-identical
   refusal after). The refusal fires on the CLI. On Android the node still
@@ -162,33 +170,34 @@ first, because what is left here needs people who use the app.*
   are typed (`ConfigError::{Read, Malformed, Unsupported}`), and `min-ffi`
   reports the fallback to the UI (`ConfigFallback`), which shows it as a
   banner.
-  `IFACE-AUTO-REVERSE-PORT` closed in `81c606d`;
+  `IFACE-AUTO-REVERSE-PORT` is closed;
   `IFACE-AUTO-IFAC-NOT-PER-IFACE` split into three lines, all now closed.
 - **Instrument debt** — several gates are load-sensitive. The group-shaped
-  hole in the simulator is closed (`SIM-GROUP-SCENE`, `d4bdfa5`, 2026-08-23);
+  hole in the simulator is closed (`SIM-GROUP-SCENE`, 2026-08-23);
   it is kept here only for its lesson — the work was named in this document
   and in no backlog line until 2026-08-24, i.e. the backlog entry postdated
   its own fix by a day. A gate that goes green
   because nothing ran is worse than no gate. Two such gates were repaired on
   2026-08-24: a timeout that a helper read as a drop, which turned three of
-  five assertions in one file into no assertion at all (`a0705a3`), and a drop
-  scene that was assumed rather than checked (`776d54e`).
+  five assertions in one file into no assertion at all, and a drop
+  scene that was assumed rather than checked.
 - **What the mesh can actually carry** — on a network whose packet carries a
   few hundred bytes, sending media as the camera or microphone wrote it is not
   slow delivery: it is a promise the interface cannot keep. A photo is now
   downscaled to 1024 px and re-encoded (WebP or JPEG, whichever is smaller)
   before it leaves the phone, unless the user chooses to send the original. A
-  voice note is recorded as Opus at 16 kbps, checked between two phones on
-  2026-12-25: a minute weighs about 207 KB, because the container adds two
-  fifths to the sound (TASK-905).
+  voice note is recorded as Opus at 16 kbps and repacked before it is sent, so
+  that the container adds little to the sound: measured on two phones on
+  2026-12-28 at 1.8–2.2 KB a second, or 110–130 KB a minute (TASK-905).
 
 ### v0.3 — Meeting people without a computer in the middle
 
 *Goal: two strangers can start talking with nothing but their phones.*
 
-- ~~**`ONBOARD-1`**~~ — **done**: an intro card (`min://intro`, by NFC or a
-  shared link) carries the prekey bundle, so "show, walk away, write later"
-  works. The plain contact QR still carries only an address and a name.
+- ~~**`ONBOARD-1`**~~ — **done**: an intro card (`min://intro`, by QR code, NFC,
+  a shared link or a file) carries the prekey bundle, so "show, walk away, write
+  later" works. The old contact QR with only an address and a name is still
+  read but no longer shown.
   Since card format 3 (2026-11) a card also carries a secret of the first
   contact: the two sides find each other on addresses derived from it instead
   of on the permanent address. A card link is one-shot — its first user takes

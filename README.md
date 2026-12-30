@@ -43,8 +43,9 @@ blocking it would cut everyone off at once. So nodes are added by people:
 
 1. **Someone you know has a node.** Ask for its link or QR code. In Min:
    Settings → Network → Add node, then paste the link or scan the code.
-2. **You have a server.** Settings → Network → Put on my own server: Min logs in
-   over SSH and installs the node. By hand — `deploy/README.md`.
+2. **You have a server.** Install the node by hand — `deploy/README.md`. Settings →
+   Network → Put on my own server is meant to do it for you over SSH, but it
+   starts working only with the first published build of the node.
 3. **Share it.** Open the node's page in Min and send its link to the people you
    write to.
 
@@ -136,7 +137,7 @@ scripts/gate.sh rust                          # the full gate: fmt, clippy, test
 # Android
 cd android && ./gradlew assembleDebug
 scripts/build-android.sh                      # FFI .so + APK pipeline
-scripts/install-arm64.sh                      # strip + arm64-only repack (~27 MB), then install
+scripts/install-arm64.sh                      # strip + arm64-only repack of the debug build (~95 MB), then install
 ```
 
 Run a headless node:

@@ -935,8 +935,11 @@ Measure on the side where the mechanism lives.
   addresses of what arrived after the visitor's mark; the visitor picks its
   own and names each whole address to take the envelope. A node silent on
   its permanent address raises this Link under a throwaway identity and
-  asks for mailboxes only. The node still learns which envelopes one
-  visitor took, and who uploaded each envelope. Mail is pulled when a
+  asks for mailboxes only. An upload that pays with a stamp, the default,
+  goes under a throwaway identity too (TASK-617); one that pays with a name
+  shows it. The node still learns which envelopes one visitor took. Files
+  are not covered: an upload goes under the sender's permanent identity and
+  names the recipient's permanent address (TASK-801). Mail is pulled when a
   neighbour connects, not pushed on the recipient's announce; a node that
   announces itself is still pushed mail filed under its address.
 - **No NAT traversal.** Over the internet a node reaches another only through

@@ -141,7 +141,8 @@ improving on the analysis is:
   `AT-REST-ROLLBACK`. The pair registry, kept in a sidecar file next to the
   database, carries no generation of its own: on Android it is dropped
   together with the one-to-one states when the database is caught rolled
-  back, and its senders recover by a resend. An old genuine sidecar put back
+  back, and its senders recover by a resend. The device's own prekeys lie in
+  another sidecar, which that reset does not touch. An old genuine sidecar put back
   while the database stays current still brings back pair seeds that were
   already erased, undoing the forward secrecy of pairs; elsewhere the
   sidecar shares the database's lack of an anchor
@@ -172,7 +173,16 @@ improving on the analysis is:
   while one that pays with a stamp (the default) uploads under a throwaway
   identity, and a node's refusal does not make it name itself
   (`UNLINK-6B-STORAGE-NODE-REMAINDERS`); over a direct TCP connection the
-  node sees the connection's address. A node that announces itself and answers on its permanent
+  node sees the connection's address. **Files are not covered by any of
+  this** (a photo or a voice note sent the usual way travels inside the
+  message and is covered; a photo sent as a file is not). A file left on a
+  storage node is uploaded under the sender's permanent identity and names
+  the recipient's permanent address, and the recipient proves that address
+  to download it. So the node learns who sent a file to whom, when, and how big it is, but
+  cannot open it. The app does this by default whenever a storage node is
+  chosen and Bluetooth is not its only connection; Settings → Network → "Files through a node" → "Never" turns it off, and a file
+  then arrives only while the sender is online. Tracked as
+  `UNLINK-6B-REMAINDER-BUNDLES-FILES-POLL`. A node that announces itself and answers on its permanent
   address (a server, a node run from the library defaults) still collects
   by name. A contact who holds only the bare address shares no meeting
   secret, so it files no mail on a storage node at all: the message waits
@@ -223,7 +233,8 @@ improving on the analysis is:
 - **Key material crossing the Kotlin/Rust FFI boundary as a `String` cannot be
   zeroed.** Several FFI entry points take or return sensitive material as
   `String` — the recovery mnemonic, wrap/unwrap passphrases, backup export and
-  import passphrases. `java.lang.String` is immutable and owned by the garbage
+  import passphrases, and, when Min installs a node on a server, that
+  server's password, private key and its passphrase, and the sudo password. `java.lang.String` is immutable and owned by the garbage
   collector: nothing on the Kotlin side can actively wipe it, unlike
   `ByteArray`, which every Kotlin call site now zeroes right after the FFI call
   returns. Rust's own half of this boundary already wraps the equivalent
@@ -240,10 +251,9 @@ improving on the analysis is:
   passphrase is the defence. IFAC decides who may use an interface; message
   content does not rest on it.
 
-The internal audit's other open findings — denial of service against the TCP
-server and against bundle serving, and reliability defects without a
-confidentiality or authenticity impact — are tracked for the release and not
-listed here.
+The internal audit's findings about denial of service against the TCP server
+and against bundle serving are fixed. Reliability defects without a
+confidentiality or authenticity impact are not listed here.
 
 The current list is tracked as GitHub issues.
 
