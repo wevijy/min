@@ -22,7 +22,10 @@ scripts/gate.sh rust     # fmt, mod check, SPDX, task files, licenses, secret sc
 ```
 
 That one script is what a hook runs and what CI runs
-(`.github/workflows/gate.yml`), so there is only ever one definition of "green". Individual stages: `scripts/gate.sh fmt|clippy|test`,
+(`.github/workflows/gate.yml`), so there is only ever one definition of "green".
+On a pull request CI runs `scripts/gate.sh quick`, everything except the tests:
+they are slow on its machines and run there only for a release. So run the full
+gate yourself and say in the pull request that it passed. Individual stages: `scripts/gate.sh fmt|clippy|test`,
 and `scripts/gate.sh android` for the Android half.
 
 Install the hooks once:
@@ -34,15 +37,16 @@ scripts/install-hooks.sh   # sets core.hooksPath to the versioned .githooks/
 The secret scan needs `gitleaks` installed; without it the gate fails.
 
 `pre-commit` runs `scripts/gate.sh fast`: formatting of staged files, a check
-that every `mod X;` has its file **in the git index**, SPDX headers, task
-files, metrics no test reads, unseeded randomness in node code, unit tests of
+that every `mod X;` has its file **in the git index**, SPDX headers, one
+version everywhere, task files, metrics no test reads, unseeded randomness in node code, unit tests of
 the scripts, license inventory, a gitleaks scan of the staged diff, and a check
 for weakened tests. None of it compiles anything — about 4 seconds. The
 module check exists because this project commits with explicit paths (the git
 index is shared by everyone working in the same tree), and `git commit -- <path>` will happily
 leave a newly created file untracked — a module declaration then builds fine
-on your disk and breaks every fresh clone. It has happened. `pre-push` runs the full Rust gate and then the supply-chain audit
-(`gate.sh supply`).
+on your disk and breaks every fresh clone. It has happened. `pre-push` runs `gate.sh quick` for a
+branch and the full Rust gate for a release tag, unless it has already passed on
+the same tree, and then the supply-chain audit (`gate.sh supply`).
 
 The test stage runs the whole workspace — `cargo nextest run --workspace` plus
 doctests, which the gate runs (install `cargo-nextest`) — not `cargo check`,
@@ -109,7 +113,9 @@ Commit with explicit paths (`git commit -- path/one path/two`). The git index
 is shared across the whole working tree, and a bare `git commit` will sweep in
 whatever else happens to be staged.
 
-Keep pull requests small and focused on one thing.
+Keep pull requests small and focused on one thing. An accepted one is applied to
+`main` under your name and closed with a link to the commit, not merged with the
+button.
 
 ## What will not be merged
 

@@ -4,16 +4,23 @@ All notable changes to Min are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-**There has been no release yet** (`git tag` carries no version tag).
-The first tag will be `v0.1.0`, cut when the v0.1 milestone in `ROADMAP.md`
-is met — bench acceptance on two devices, not an empty backlog.
+**There has been no release yet.** The first one is the beta 0.1.0, cut when the
+v0.1 milestone in `ROADMAP.md` is met — bench acceptance on two devices, not an
+empty backlog.
 
-Until then, `0.0.N` are internal builds: the workspace version, and the
-APK's `versionCode` N. Each section collects what changed since the previous
-build version; work merged after the last bump waits under [Unreleased] and
-moves into the next version's section when the version is bumped. From the
-first public commit on, `git log` is authoritative; this file summarises what
-a user or a packager would care about.
+A release is a tag `vX.Y.Z`; the APK and the node program are built from that
+commit. While the first number is 0:
+
+- the **third** number grows when a release only fixes things. Versions that
+  differ in it alone work together;
+- the **second** grows when there is something new, or when an older Min may
+  not understand this one. In that case the section says so in its first line,
+  because both people, and their node, have to update.
+
+The number changes only with a release. Work merged after it waits under
+[Unreleased]; a build made in between carries the last number and its own
+commit. `0.0.N` below were internal builds and were never published. This file
+says what a user or a packager would care about; the rest is in `git log`.
 
 ## [Unreleased]
 

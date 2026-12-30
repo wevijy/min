@@ -1,6 +1,6 @@
 ## What this changes
 
-One paragraph. If it fixes a backlog line, name the ID.
+One paragraph. If it fixes an issue, write `Fixes #N`.
 
 ## How it was verified
 

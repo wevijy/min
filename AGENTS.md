@@ -29,7 +29,7 @@ repeated here.
 ```bash
 cargo nextest run -p min-store          # one crate, while you work
 scripts/gate.sh fast                    # seconds, nothing is compiled
-scripts/gate.sh rust                    # the full Rust gate, before you finish
+scripts/gate.sh rust                    # the full Rust gate, before you finish; CI on a pull request does not run the tests
 scripts/gate.sh android                 # also needed after a change in android/ or crates/min-ffi
 cd android && ./gradlew assembleDebug   # debug APK; builds the Rust core itself
 scripts/install-arm64.sh                # puts that APK on a phone connected by USB

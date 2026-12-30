@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# The full Rust gate before anything leaves this machine.
+# The gate before anything leaves this machine: the full Rust one for a release
+# tag, the one without the tests (`gate.sh quick`) for a branch. A pass already
+# recorded on exactly the pushed tree is not run a second time.
 #
 # The supply-chain audit (`gate.sh supply`: cargo-deny advisories + Android
 # CVEs) runs here too: it needs the network, which a push has by definition,
@@ -8,11 +10,13 @@
 # Skip once with `git push --no-verify`.
 set -uo pipefail
 TREE="$(git rev-parse --show-toplevel)" || exit 0
+MODE=quick
+SHAS=()
 
 # A repository with `export-ignore` rules, now or in any past commit, holds
 # files that are not published. Its history never goes to a remote; the
 # published one is made from it separately and has no such rule anywhere.
-while read -r _ local_sha _ _; do
+while read -r ref local_sha _ _; do
   case "$local_sha" in *[!0]*) ;; *) continue ;; esac   # all zeros: a deletion
   touched="$(git rev-list --full-history "$local_sha" -- .gitattributes)" || exit 1
   for commit in $touched; do
@@ -21,6 +25,24 @@ while read -r _ local_sha _ _; do
       exit 1
     fi
   done
+  SHAS+=("$local_sha")
+  case "$ref" in refs/tags/v*) MODE=rust ;; esac
 done
-"$TREE/scripts/gate.sh" rust || exit $?
+
+# `rust` and `all` contain `quick`, `all` contains `rust`.
+passed() {
+  local mode tree marks
+  marks="$(git rev-parse --absolute-git-dir)/gate-pass"
+  tree="$(git rev-parse "$1^{tree}")" || return 1
+  for mode in "$MODE" rust all; do
+    grep -qs "\"tree\": \"$tree\"" "$marks/$mode.json" && return 0
+  done
+  return 1
+}
+for sha in "${SHAS[@]}"; do
+  if ! passed "$sha"; then
+    "$TREE/scripts/gate.sh" "$MODE" || exit $?
+    break
+  fi
+done
 exec "$TREE/scripts/gate.sh" supply
