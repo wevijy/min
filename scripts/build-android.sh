@@ -28,6 +28,20 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKSPACE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$WORKSPACE_ROOT"
 
+# A linked worktree (.git is a file) never builds into another tree's target:
+# cargo would take its libraries there as fresh for that tree. Same rule as in
+# gate.sh.
+if [ -f .git ]; then
+  case "${CARGO_TARGET_DIR:-}" in
+    "" | "$WORKSPACE_ROOT" | "$WORKSPACE_ROOT"/*) ;;
+    *)
+      echo "linked worktree with a foreign CARGO_TARGET_DIR ($CARGO_TARGET_DIR)" >&2
+      export CARGO_TARGET_DIR="$WORKSPACE_ROOT/target"
+      echo "  now $CARGO_TARGET_DIR" >&2
+      ;;
+  esac
+fi
+
 if [ -z "${ANDROID_NDK_HOME:-}" ]; then
   if [ -d /opt/android-ndk ]; then
     export ANDROID_NDK_HOME=/opt/android-ndk
