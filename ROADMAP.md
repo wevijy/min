@@ -110,8 +110,9 @@ beta. Until 2026-12-29 this milestone gated publication; the beta now comes
 first, because what is left here needs people who use the app.*
 
 - **A local pre-push gate** — written and in place: `.githooks/pre-push` runs
-  `scripts/gate.sh rust` (`fmt`, module check, SPDX headers, task files,
-  licenses, secret scan, `clippy -D warnings`, `test --workspace`), then
+  `scripts/gate.sh quick` for a branch (`fmt`, module check, SPDX headers,
+  licenses, secret scan, `clippy -D warnings`) and the full
+  `scripts/gate.sh rust`, with the tests, for a release tag, then
   `scripts/gate.sh supply`. CI calls
   the same script (`.github/workflows/gate.yml`).
 - **Supply-chain checks locally** — partly done. `deny.toml` is in place and
@@ -120,15 +121,15 @@ first, because what is left here needs people who use the app.*
   distinguish a real secret from the project's own test vectors. RustSec
   advisories are checked against `Cargo.lock` on every `scripts/gate.sh rust`
   run (`cargo deny check advisories`, since 2026-11-13); the advisories judged
-  not to apply are listed with their reasons in `deny.toml`. `deny` and
-  `supply` are wired into `pre-push`.
+  not to apply are listed with their reasons in `deny.toml`. `pre-push` runs
+  `supply`.
 - **Depth of the protocol** — the reliability layer stops being shallower than
   the reference:
   - ~~**`PKT-F2`**~~ — port `cache_request`: **closed as not applicable**.
     `cache_request` is addressed by the hash of a packet the
     requester has not received, and neither available mechanism (LRRTT,
-    LINKIDENTIFY) supplies that hash, so the port would serve neither of the
-    two consumers named in the backlog line.
+    LINKIDENTIFY) supplies that hash, so the port would serve neither of its
+    two consumers.
   - ~~**`PKT-F13`**~~ — **done**: `min-channel` is wired to the Link;
     no feature opens a channel yet.
 
@@ -158,7 +159,7 @@ first, because what is left here needs people who use the app.*
   unconditionally and no legal `flags` byte carries it (exhaustive enumeration
   of all 128 legal combinations), so the bit is the signature. One gate suffices
   because `IncomingPacket` is constructed in exactly one function, which also
-  covers BLE — a third receive path the original brief had missed. Parsing fell
+  covers BLE. Parsing fell
   6.99% → 0.83% and relayed `Data` 610 → 0; the remainder is `PreauthFragment`,
   which is never relayed.
   `IFAC-SEGMENT-CHOSEN-AT-RANDOM` is closed: a config naming two
@@ -172,10 +173,7 @@ first, because what is left here needs people who use the app.*
   `IFACE-AUTO-REVERSE-PORT` is closed;
   `IFACE-AUTO-IFAC-NOT-PER-IFACE` split into three lines, all now closed.
 - **Instrument debt** — several gates are load-sensitive. The group-shaped
-  hole in the simulator is closed (`SIM-GROUP-SCENE`, 2026-08-23);
-  it is kept here only for its lesson — the work was named in this document
-  and in no backlog line until 2026-08-24, i.e. the backlog entry postdated
-  its own fix by a day. A gate that goes green
+  hole in the simulator is closed (`SIM-GROUP-SCENE`, 2026-08-23). A gate that goes green
   because nothing ran is worse than no gate. Two such gates were repaired on
   2026-08-24: a timeout that a helper read as a drop, which turned three of
   five assertions in one file into no assertion at all, and a drop
@@ -187,7 +185,7 @@ first, because what is left here needs people who use the app.*
   before it leaves the phone, unless the user chooses to send the original. A
   voice note is recorded as Opus at 16 kbps and repacked before it is sent, so
   that the container adds little to the sound: measured on two phones on
-  2026-12-28 at 1.8–2.2 KB a second, or 110–130 KB a minute (TASK-905).
+  2026-12-28 at 1.8–2.2 KB a second, or 110–130 KB a minute.
 
 ### v0.3 — Meeting people without a computer in the middle
 
@@ -213,7 +211,8 @@ first, because what is left here needs people who use the app.*
   and the owner adds the joiner.
 - **`NET-RENDEZVOUS`** — there is still no discovery across an L2 boundary;
   long-distance means adding a node by hand, as a `host:port` or a shared
-  `min://node` link whose node id is verified.
+  `min://node` link, which carries the fingerprint of the node's key, so the
+  app can tell that server from another.
 - ~~**`PREKEY-ROTATION`**~~ — **done**: signed prekeys rotate on a periodic
   tick (`docs/spec/prekey-rotation.md`).
 
