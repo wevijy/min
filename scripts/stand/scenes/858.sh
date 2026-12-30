@@ -5,7 +5,7 @@
 # goes through "By chat -> <pc_name>" with Photos alone ticked and the sent
 # side off, never through "By type", which takes the photos of every chat —
 # the user's own on a personal phone. The PC first sends a photo inside a
-# message (`min send --image`, K3; the PC side: pc_ready in scene.sh).
+# message (`min send --image`, K3; the PC side: pc_ready in lib.sh).
 # Sizes are read as the screen shows them (Formatter.formatShortFileSize), so
 # the difference is compared within the rounding of the three figures.
 # Arm: --set tolerance=-1 (no difference passes).

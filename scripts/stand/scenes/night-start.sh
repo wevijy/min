@@ -12,7 +12,7 @@
 # Recorded: the journal's last ms, Min's batterystats, battery level and plug
 # state (counted on the phone), the sender's log. Morning: scene night-check
 # --set night=<this run's directory>.
-# The phone's address, when --set to is not given: read_address (scene.sh).
+# The phone's address, when --set to is not given: read_address (lib.sh).
 scene_run() {
   local d=$(dir_of A) id=$(date +%m%d%H%M)
   if ! attached A; then skip_rows "нужен телефон" night-start; return; fi

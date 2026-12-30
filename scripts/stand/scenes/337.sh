@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # TASK-337: a 1 GB file — the receiver's peak memory does not grow with the
 # file's size (run sheet, session 3; plan §3). The PC sends each size with
-# `min send --file` (K3; the PC side: pc_ready in scene.sh); the scene taps
+# `min send --file` (K3; the PC side: pc_ready in lib.sh); the scene taps
 # "Download" in the sender's chat and reads Min's TOTAL PSS
 # (`dumpsys meminfo org.min.android`) once a second until the sender's log
 # says the phone has the file whole. Rows: the peak per size, and the

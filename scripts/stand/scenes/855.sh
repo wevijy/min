@@ -2,7 +2,7 @@
 # TASK-855: "Data and storage -> By type" shows voice messages and photos
 # (run sheet, session 2; plan §3). The PC sends a photo inside a message
 # (`min send --image`) and a voice note (`min send --voice`), as the app
-# sends them (K3; the PC side: pc_ready in scene.sh); both must be delivered
+# sends them (K3; the PC side: pc_ready in lib.sh); both must be delivered
 # (live control), then the rows "Photos" and "Voice messages" must be on the
 # screen with one file more each than before the sends ("files: N"), so a
 # phone that held photos already does not pass by them. The files are

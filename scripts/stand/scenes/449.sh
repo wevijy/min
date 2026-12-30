@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # TASK-449: a file of 50 MB or more from the PC over Wi-Fi — the time until
 # the phone has it (run sheet, session 2; plan §3). The PC sends it with
-# `min send --file` (K3; the PC side: pc_ready in scene.sh). Over the phone's
+# `min send --file` (K3; the PC side: pc_ready in lib.sh). Over the phone's
 # auto-download threshold the file waits for a tap, so the scene taps
 # "Download" in the sender's chat and times from the tap to the sender's
 # `downloaded` line — the phone's signed "have it whole", seen on the PC clock.
