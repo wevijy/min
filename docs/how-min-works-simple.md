@@ -20,8 +20,8 @@ when there is one. When two people are far apart, other people's phones can
 pass the message along a chain — like a note handed down the rows.
 
 There is no account either. No phone number and no email are needed. Your
-"identity" in Min is a key that is created on the phone at first launch and
-never leaves it.
+"identity" in Min is a key that is created on the phone at first launch. It
+leaves the phone only inside a backup you make yourself.
 
 ## 2. How phones find each other
 
@@ -58,16 +58,16 @@ keys. There are three ways to exchange cards.
   hold more data.
 - **Touching phones (NFC).** Hold the phones together and both cards are
   exchanged in one touch.
-- **A link.** A card can be sent as a link through any other messenger or by
-  email.
+- **A file or a link.** A card can be sent through any other messenger or by
+  email. Such a card is for one person and works for 7 days.
 
 ### What "verified" means
 
 When you scanned a QR code from a person's screen or touched their phone, you
 saw with your own eyes whose key it is. Min marks such a contact "verified".
 
-A link gives no such certainty: it could have been swapped on the way. So a
-contact added by link stays unverified, and Min asks again before the first
+A file or a link gives no such certainty: it could have been swapped on the way.
+So a contact added that way stays unverified, and Min asks again before the first
 message. You can verify them later: compare the safety code on both screens
 when you meet.
 
@@ -182,7 +182,8 @@ This is worth knowing before you use Min in a crowded place.
 - **A storage node does not learn whose mail it holds.** Mail from your
   contacts waits there in a box that only the two of you can name, and your
   phone collects it without saying who it is. The node does see that
-  several envelopes were taken by one visitor.
+  several envelopes were taken by one visitor. A file left on the node names
+  nobody either; the node sees its size and the time.
 
 People you add by a card or a link find you at meeting addresses that only
 the two of you can work out and that change every hour. For the same reason
@@ -200,8 +201,8 @@ and your contact list are not in what neighbours hear.
 - **There has been no independent review.** The code was checked by its own
   developers. Outside security specialists have not looked at it yet.
 - **Stealth.** Min protects *what* you write. *That you use it* is visible
-  to people nearby, and *who you are* to someone who knows your address
-  (section 9).
+  to people nearby, and *that you are in reach* to your contacts and to whoever
+  holds your public link (section 9).
 - **Protection against a compromised phone.** If the phone runs malware with
   full rights, it sees what you see. Whoever takes the phone unlocked can also
   work out the past meeting addresses of you and your contacts, and recognise
