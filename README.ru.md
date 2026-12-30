@@ -136,7 +136,7 @@ scripts/gate.sh rust                          # полный гейт: fmt, clip
 
 # Android
 cd android && ./gradlew assembleDebug
-scripts/build-android.sh                      # пайплайн FFI .so + APK
+scripts/build-android.sh                      # только нативные библиотеки; assembleDebug запускает его сам
 scripts/install-arm64.sh                      # strip + arm64-only из отладочной сборки (~95 МБ) + установка
 ```
 

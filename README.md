@@ -136,7 +136,7 @@ scripts/gate.sh rust                          # the full gate: fmt, clippy, test
 
 # Android
 cd android && ./gradlew assembleDebug
-scripts/build-android.sh                      # FFI .so + APK pipeline
+scripts/build-android.sh                      # the native libraries alone; assembleDebug runs it itself
 scripts/install-arm64.sh                      # strip + arm64-only repack of the debug build (~95 MB), then install
 ```
 
