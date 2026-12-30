@@ -91,7 +91,7 @@ internal fun MessageActionSheet(
                     .padding(horizontal = MinSpacing.s4, vertical = MinSpacing.s4),
             ) {
                 for (e in REACT_EMOJI_SET) {
-                    // TASK-719 (design audit №32): a 48 dp tall target with the
+                    // TASK-719 (design audit #32): a 48 dp tall target with the
                     // role of a toggle, and the reaction already mine is lit.
                     // Eight share the row's width, so on a narrow phone each is under 48 dp wide.
                     val mineNow = msg.reactionMineEmoji == e
@@ -217,7 +217,7 @@ private fun KeepRow() {
  * TASK-564: puts a message's text on the clipboard, marked sensitive so the
  * system preview and clipboard sync keep it to themselves, and cleared after
  * the delay chosen in Privacy like a secret (decision 2026-11-15).
- * TASK-719 (design audit №7, decision 2026-12-13): "Copied" is said
+ * TASK-719 (design audit #7, decision 2026-12-13): "Copied" is said
  * by the Min snackbar, not by a toast; TASK-724: only before Android 13,
  * where the system has no clipboard preview ([MinNotices.copied]).
  */

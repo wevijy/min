@@ -122,7 +122,7 @@ class ChatSearchJumpTest {
     }
 
     /**
-     * TASK-719 (design audit №5): a hit the chat no longer holds (deleted
+     * TASK-719 (design audit #5): a hit the chat no longer holds (deleted
      * since; the older history brings nothing) took the screen back to the
      * feed where it was, as if the tap had done nothing. Now the screen goes
      * back to the results and says so.

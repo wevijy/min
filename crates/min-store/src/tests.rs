@@ -860,7 +860,7 @@ fn migrate_upgrades_v23_to_v24_with_existing_mls_state_row() {
 
     // A NULL index ⇒ the row matches nothing (fail-closed); the values
     // salt/blinded are not load-bearing here — a NULL index yields no candidates
-    // regardless of them (RESTORE-MARKER-UNLINKABLE, wave 4 arm N).
+    // regardless of them (RESTORE-MARKER-UNLINKABLE).
     assert!(s
         .mls_state_find_by_marker(
             0,

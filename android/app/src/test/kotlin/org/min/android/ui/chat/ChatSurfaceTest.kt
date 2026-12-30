@@ -134,7 +134,7 @@ class ChatSurfaceTest {
     }
 
     /**
-     * TASK-719 (design audit №2): an edited message's sheet shows and copies
+     * TASK-719 (design audit #2): an edited message's sheet shows and copies
      * the text the bubble shows, not the original the edit replaced.
      */
     @Test

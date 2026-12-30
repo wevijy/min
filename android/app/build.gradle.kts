@@ -280,7 +280,7 @@ androidComponents {
 }
 
 // MOBILE-UI-SKILL: one screenshot test per @Preview under org.min.android.ui —
-// the agent's eyes for UI changes (`scripts/ui-snapshot.sh`), not a gate.
+// a look at UI changes (`scripts/ui-snapshot.sh`), not a gate.
 roborazzi {
     @OptIn(com.github.takahirom.roborazzi.ExperimentalRoborazziApi::class)
     generateComposePreviewRobolectricTests {

@@ -7,9 +7,7 @@ import org.min.android.MainSourceTree
 
 /**
  * TASK-691 AC#2: the chat screen redesign moved and folded elements; none may
- * be lost on the way. [BEFORE] is the table «old element → new place» (§9 of
- * the agreed design page `target/design-review/chat-v1`, with our
- * decisions of 2026-12-12 and 2026-12-13): one line per element the 1:1 chat
+ * be lost on the way. [BEFORE] is the table «old element → new place»: one line per element the 1:1 chat
  * drew before the redesign, conditional ones included, with the element and
  * place that carry it now. Each must be a [ChatElement] in that place, and a
  * file that draws the place must mark it ([chatTag]). Modelled on

@@ -154,7 +154,7 @@ fun NetSettingsScreen(
                     info = InfoCard(MinIcons.Wifi, R.string.net_wifi_title, listOf(R.string.net_wifi_info)),
                     onToggle = { nodeVm.transport.setTransport(wifi = it, ble = ui.bleOn) },
                 )
-                // TASK-719 (design audit №23): the switch's failure under the
+                // TASK-719 (design audit #23): the switch's failure under the
                 // switch, not after every group at the end of the screen.
                 ui.error?.takeIf { it in SET_TRANSPORT_ERRORS }?.let {
                     Text(

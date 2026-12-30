@@ -9,13 +9,12 @@ import org.min.android.MainSourceTree
 /**
  * TASK-676 AC#2: the redesign of Chats, Contacts and the contact card moved
  * their elements; none may be lost on the way. [BEFORE] is the table «where
- * each element went» (§6 of the agreed design page,
- * `target/design-review/chats-v1`, `MAP` in its `build.py`): one line per
+ * each element went»: one line per
  * element the screens had, hidden and conditional ones included, in the
  * table's order, with the page it lives on now. A kept element must be a
  * [ChatsPlace] on that page, and a file that draws the page must place it
  * ([placeTag], or its [ChatsPlace.anchor]). A row the table marks removed or
- * hidden names the decision (§7 of the page, answered 2026-12-09).
+ * hidden names the decision.
  */
 class ChatsPlacesTest {
 
@@ -172,7 +171,7 @@ class ChatsPlacesTest {
 
     @Test
     fun every_element_has_a_place() {
-        // Execution proof: the whole table is read, its 104 rows as on the design page.
+        // Execution proof: the whole table is read, all 104 rows.
         assertEquals("rows of the table «where each element went»", 104, BEFORE.size)
 
         val lost = BEFORE.filter { it.place != null && ChatsPlace.entries.none { p -> p.name == it.place } }
@@ -184,7 +183,7 @@ class ChatsPlacesTest {
             .map { "${it.where} · ${it.what}: ${ChatsPlace.valueOf(it.place!!).page}, agreed ${it.page}" }
         assertEquals("rows on another page than agreed", emptyList<String>(), moved)
 
-        // The design page marks four rows removed or hidden, TASK-809 a fifth; each names its decision.
+        // The table marks four rows removed or hidden, TASK-809 a fifth; each names its decision.
         assertEquals("rows removed or hidden by a named decision", 5, BEFORE.count { it.decision != null })
         assertEquals("rows dropped outright", listOf("2", "4", "8"), BEFORE.filter { it.place == null }.map { it.decision!!.take(1) })
 

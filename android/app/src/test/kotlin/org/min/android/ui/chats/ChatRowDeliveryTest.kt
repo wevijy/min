@@ -20,7 +20,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
 /**
- * TASK-677 (question 7 of the design page `chats-v1`, decided 2026-12-09): the
+ * TASK-677 (decided 2026-12-09): the
  * chat row tells the delivery state of the chat's last message when it is
  * one's own, with the bubble's mark — the clock on its way, ✓ delivered,
  * ✓✓ read, ⚠ not delivered. A failure is never hidden, not even by a draft.

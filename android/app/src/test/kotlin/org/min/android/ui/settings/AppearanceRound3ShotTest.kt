@@ -29,8 +29,8 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * TASK-815: "Appearance" round 3, the wallpaper screen and a chat feed on
- * two wallpapers with patterns, in both themes, at font 1.0 and 1.3. For the
- * agent's eyes (`build/outputs/roborazzi/815/`); not a golden, nothing is
+ * two wallpapers with patterns, in both themes, at font 1.0 and 1.3. To be
+ * looked at (`build/outputs/roborazzi/815/`); not a golden, nothing is
  * compared. Tall frames, so one picture holds the whole screen.
  */
 @RunWith(ParameterizedRobolectricTestRunner::class)

@@ -154,7 +154,7 @@ private fun StorageSection(nodeVm: NodeViewModel, holdSecs: ULong) {
             } else {
                 resources.getString(R.string.data_clear_failed)
             }
-            // TASK-719 (design audit №7): a Min snackbar, not a system toast.
+            // TASK-719 (design audit #7): a Min snackbar, not a system toast.
             MinNotices.say(said)
         }
     }
@@ -234,7 +234,7 @@ private const val PEER_SHORT = 8
 
 /**
  * Size of a chat's avatar in the per-chat list: 40, so its text starts at
- * 68 dp with the setting rows around it (TASK-719, design audit №26).
+ * 68 dp with the setting rows around it (TASK-719, design audit #26).
  */
 private val ChatAvatar = 40.dp
 

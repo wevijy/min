@@ -77,7 +77,7 @@ class RequestsSectionTest {
         compose.onNodeWithText(res.getString(R.string.request_accept)).performClick()
         assertEquals(listOf("accept:$misha"), acted)
 
-        // TASK-719 (audit №1): Block asks first, then blocks.
+        // TASK-719 (audit #1): Block asks first, then blocks.
         compose.onNodeWithText(res.getString(R.string.request_block)).performClick()
         compose.waitForIdle()
         // The dialog's button: the row's own "Block" has the same words, and the dialog's window is the later root.
@@ -95,7 +95,7 @@ class RequestsSectionTest {
     }
 
     /**
-     * TASK-719 (design audit №1): "Block" does not block at one touch — it
+     * TASK-719 (design audit #1): "Block" does not block at one touch — it
      * asks, as the chat list does, and the question can be turned down.
      */
     @Test
@@ -113,7 +113,7 @@ class RequestsSectionTest {
     }
 
     /**
-     * TASK-719 (design audit №1): "Decline" erases the request and its first
+     * TASK-719 (design audit #1): "Decline" erases the request and its first
      * message, so it hides the request and offers Undo; Undo brings it back
      * and erases nothing.
      */

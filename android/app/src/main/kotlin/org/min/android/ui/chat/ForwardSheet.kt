@@ -36,7 +36,7 @@ internal fun ForwardSheet(
     onSaved: () -> Unit,
     onContact: (ContactRow) -> Unit,
 ) {
-    // TASK-719 (design audit №8): Min's sheet — its corners and handle.
+    // TASK-719 (design audit #8): Min's sheet — its corners and handle.
     MinSheet(onDismiss = onDismiss, edgeToEdge = true) {
         ForwardTargetList(showSaved, contacts, onSaved, onContact)
     }

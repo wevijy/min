@@ -5,8 +5,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 
 /**
- * TASK-674: the settings screens after the redesign — the pages of the
- * agreed design page (`target/design-review/settings-v2`), by number.
+ * TASK-674: the settings screens after the redesign, by number.
  */
 enum class SettingsPage {
     /** 0.1/0.2 — the Settings tab. */

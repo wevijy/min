@@ -51,7 +51,7 @@ object MinShapes {
     /** Photo inside a bubble (`.photo-thumb`). */
     val media = RoundedCornerShape(12.dp)
 
-    /** TASK-674: the bar of space files take in "Data and storage" (design page 5.1, 4 px). */
+    /** TASK-674: the bar of space files take in "Data and storage" (4 px). */
     val storageBar = RoundedCornerShape(4.dp)
 
     /** TASK-671: the «GIF» label over a picture in a bubble; no prototype selector. */
@@ -66,7 +66,7 @@ object MinShapes {
      */
     val post = RoundedCornerShape(12.dp)
 
-    /** The date separator pill (`.date-pill`). TASK-719 (design audit №48): named for what it shapes. */
+    /** The date separator pill (`.date-pill`). TASK-719 (design audit #48): named for what it shapes. */
     val datePill = RoundedCornerShape(13.dp)
 
     /** Pill and dialog buttons (`.pill-btn`, `.btn-primary`, `.btn-ghost.btn-wide`). */

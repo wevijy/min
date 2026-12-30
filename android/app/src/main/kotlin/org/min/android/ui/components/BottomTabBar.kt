@@ -46,7 +46,7 @@ import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
 
-/** Bottom navigation routes (Min.html TabBar): chats / nearby / settings. */
+/** Bottom navigation routes: chats / nearby / settings. */
 enum class MinTab(val route: String, val icon: ImageVector, val labelRes: Int) {
     Chats("chats", MinIcons.Chat, R.string.tab_chats),
     Nearby("nearby", MinIcons.User, R.string.tab_nearby),

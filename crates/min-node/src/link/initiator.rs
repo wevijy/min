@@ -110,7 +110,7 @@ pub fn build_direct_link_request(
 ///
 /// `marker.epoch` is taken from [`min_ratchet::Session::state_fingerprint`] on the
 /// persisted session; `marker.salt` — fresh 16 bytes on EACH call
-/// (RESTORE-MARKER-UNLINKABLE, wave 4 arm N): without it the marker would be a
+/// (RESTORE-MARKER-UNLINKABLE): without it the marker would be a
 /// deterministic function of a single `fingerprint` and would repeat byte-for-byte
 /// on every reconnect of the same pair — a correlator on the unauthenticated
 /// broadcast LR. `marker.blinded = SHA-256(fingerprint‖salt)[:16]` — see the

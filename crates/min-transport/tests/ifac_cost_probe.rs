@@ -11,7 +11,7 @@
 //! Kept in the tree (not a one-off script) — by the same method as
 //! `min-sim/examples/ifac_amplification.rs`: the numbers the
 //! `IFAC_VERIFY_BUDGET_CAPACITY` (`crates/min-transport/src/ifac.rs`),
-//! design relies on must stay reproducible, not live only in an agent's report.
+//! design relies on must stay reproducible, not live only in a report.
 //!
 //! # What was measured (this machine, `--release`, median of 20 000 calls, HOT)
 //!

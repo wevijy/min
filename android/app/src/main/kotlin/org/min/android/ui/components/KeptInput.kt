@@ -9,7 +9,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 
 /**
- * TASK-633 п.9: what a person is typing in a dialog, kept across a rotation.
+ * TASK-633: what a person is typing in a dialog, kept across a rotation.
  * A rotation recreates the activity and every `remember` with it, so the
  * "Add node" and "Edit message" dialogs closed and lost their text. The text
  * is not put in the saved-state `Bundle`, which leaves the process in the

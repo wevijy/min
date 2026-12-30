@@ -21,7 +21,7 @@ import org.min.android.R
 import org.min.android.ui.theme.minColors
 
 /**
- * Screen header of Min.html ScreenHeader: [back] title/subtitle [right].
+ * Screen header: [back] title/subtitle [right].
  * surface background, bottom border. padding top8/bottom14/horiz12.
  */
 @Composable

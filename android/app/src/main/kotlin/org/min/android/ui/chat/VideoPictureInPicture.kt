@@ -118,7 +118,7 @@ class VideoPictureInPicture(private val activity: ComponentActivity) {
     /**
      * Whether the window may be offered now: the device has it, the person
      * has not turned it off for Min in the system settings, and the app lock
-     * is off. TASK-719 (design audit №6): with the system's switch off the
+     * is off. TASK-719 (design audit #6): with the system's switch off the
      * button did nothing — the refusal went only to the log — so it is not
      * offered then.
      */

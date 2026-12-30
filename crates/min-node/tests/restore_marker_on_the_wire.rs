@@ -1,7 +1,7 @@
 #![allow(clippy::print_stdout)]
 // SPDX-License-Identifier: Apache-2.0
 //! `RESTORE-MARKER-BROADCASTS-MLS-EPOCH-IN-CLEAR` — instrument for `UNCONFIRMED`,
-//! FLIPPED after the fix (wave 4, arm N, RESTORE-MARKER-UNLINKABLE).
+//! FLIPPED after the fix (RESTORE-MARKER-UNLINKABLE).
 //!
 //! Arm C submitted this file labelled "wire not captured": a test on
 //! `LinkRequest::to_bytes`, searching the frame for the marker bytes as is, without

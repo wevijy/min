@@ -29,7 +29,7 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * TASK-814: "Appearance" and a chat feed with every wallpaper, in both
  * themes, with swatches 1 and 3 — my bubble follows the accent, both bubbles
- * stand out from the wallpaper. For the agent's eyes
+ * stand out from the wallpaper. To be looked at
  * (`build/outputs/roborazzi/accent/`); not a golden, nothing is compared.
  */
 @RunWith(ParameterizedRobolectricTestRunner::class)

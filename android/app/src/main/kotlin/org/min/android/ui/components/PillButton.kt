@@ -16,7 +16,7 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
- * Pill button of Min.html PillBtn: primary = fill primary/onPrimary; ghost =
+ * Pill button: primary = fill primary/onPrimary; ghost =
  * transparent with a 1px border. Radius 14, padding 12×18, weight 500.
  */
 @Composable

@@ -36,8 +36,8 @@ import uniffi.min_ffi.NoHandle
 import uniffi.min_ffi.NodeApi
 
 /**
- * TASK-809: Account without the address, and About with it revealed, for
- * the agent's eyes (`scripts/ui-snapshot.sh` writes them next to
+ * TASK-809: Account without the address, and About with it revealed, to
+ * be looked at (`scripts/ui-snapshot.sh` writes them next to
  * `ScreenShotTest`'s). `ScreenShotTest` cannot draw these: Account needs a
  * loaded account, and About shows the address group only for one. Each run
  * checks the anchor text is on screen, so a blank render is red.

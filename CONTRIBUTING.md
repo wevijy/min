@@ -96,8 +96,8 @@ synchronous database or HTTP calls in async context.
 
 **No magic numbers.** Named constants in one module, or configuration.
 
-**`TASK-123` in a comment** is a number in the maintainers' task list, which is
-not published. The comment has to make sense without it; do not add new ones.
+**`TASK-123` or `design audit #7` in a comment** is a number in the maintainers'
+own lists, which are not published. The comment has to make sense without it; do not add new ones.
 
 ## Commits and pull requests
 

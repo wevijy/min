@@ -21,8 +21,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * The service notification's own rows, rendered on the JVM, for the agent's
- * eyes (`-Proborazzi.test.record=true` writes the PNGs to
+ * The service notification's own rows, rendered on the JVM to be
+ * looked at (`-Proborazzi.test.record=true` writes the PNGs to
  * `build/outputs/roborazzi/`). Not a golden: the system draws the frame,
  * the app icon and the background around these rows on a phone, and the
  * shade's colours here only stand in for them.

@@ -103,8 +103,7 @@ internal object OnboardingStep {
 }
 
 /**
- * Onboarding, TASK-690 (design page `onboarding-v1`, decisions
- * 2026-12-12/13):
+ * Onboarding, TASK-690:
  *  NAME — logo, tagline, pitch and name → the identity is created; or
  *         "I already have an account" → RESTORE;
  *  RESTORE — TASK-804: what the backup file is, where it lives, what opens

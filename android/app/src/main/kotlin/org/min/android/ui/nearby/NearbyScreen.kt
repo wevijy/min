@@ -43,7 +43,7 @@ import org.min.android.ui.contacts.CardSheetState
 import org.min.android.ui.contacts.ContactCardSheet
 
 /**
- * TASK-396, TASK-676 (design page `chats-v1` §2): the Contacts tab — one
+ * TASK-396, TASK-676: the Contacts tab — one
  * list of the contacts next to the phone and everyone else ([ContactsList]).
  * The FAB adds a contact: TASK-414, the card sheet opens on "Show".
  * [introLink] — a `min://intro` deep link: the sheet opens on "Scan" with it
@@ -84,7 +84,7 @@ fun NearbyScreen(
     val wifiCarrier = rememberWifiCarrier(ui.wifiOn, nodeVm::wifiCarrier)
     val bleFix = rememberBleFix()
     val split = splitNearby(ui.nearby, ui.contacts, ui.blocked, ui.peers)
-    // TASK-719 (audit №1): a declined request offers Undo here.
+    // TASK-719 (audit #1): a declined request offers Undo here.
     val requestsUndo = remember { SnackbarHostState() }
     Box(
         modifier = Modifier

@@ -35,8 +35,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * TASK-678 (question 6 of the design page `chats-v1`, decisions
- * 2026-12-09 and 2026-12-12): what is done about a person sits on their
+ * TASK-678: what is done about a person sits on their
  * card — rename, mute, disappearing messages, the check, then Block and
  * Delete contact in red at the bottom, each behind the confirmation the
  * chat row asks. The chat's «⋮» loses «Verify contact»: the name opens the

@@ -140,7 +140,7 @@ internal suspend fun jumpToHit(
 }
 
 /**
- * TASK-719 (design audit №5): opens a search hit with [jump]. When the jump
+ * TASK-719 (design audit #5): opens a search hit with [jump]. When the jump
  * finds no message — deleted since, or the older history did not come — the
  * screen goes back to the results ([onMissed]) and says so ([say]); before,
  * it showed the feed where it was, as if the tap had done nothing.

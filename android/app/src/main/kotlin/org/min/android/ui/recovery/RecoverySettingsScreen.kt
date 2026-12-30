@@ -69,7 +69,7 @@ fun RecoverySettingsScreen(
     val session = remember { app.recoverySession }
 
     var isSet by remember { mutableStateOf(session.isSet()) }
-    // TASK-719 (design audit №13): "Log out" without a password opened this
+    // TASK-719 (design audit #13): "Log out" without a password opened this
     // screen and stopped there. Now it says why a password comes first, and
     // once it is set the log-out goes on.
     var logoutPending by remember { mutableStateOf(startLogout && !session.isSet()) }
@@ -154,7 +154,7 @@ fun RecoverySettingsScreen(
 
     if (showLogout) {
         var pw by remember { mutableStateOf("") }
-        // TASK-719 (design audit №12): while the log-out runs the dialog does
+        // TASK-719 (design audit #12): while the log-out runs the dialog does
         // not close, says it is working and takes no Cancel.
         MinDialog(
             onDismissRequest = { showLogout = false },
@@ -454,7 +454,7 @@ internal fun PasswordSetDialog(
     )
 }
 
-/** A password field of this screen; [digits] — the app-lock PIN (TASK-719, design audit №15). */
+/** A password field of this screen; [digits] — the app-lock PIN (TASK-719, design audit #15). */
 @Composable
 private fun PasswordField(value: String, onChange: (String) -> Unit, label: String, digits: Boolean = false) {
     SecretField(value, { onChange(it.takeWithoutSplitting(64)) }, label, digits = digits)

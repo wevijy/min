@@ -54,7 +54,7 @@ import org.min.android.ui.theme.minColors
 import org.min.android.ui.theme.softFill
 
 /*
- * TASK-690, screen 2 «Связь рядом» (design page onboarding-v1, 2.1/2.2). It
+ * TASK-690, screen 2 "Connection nearby". It
  * took the place of TASK-435's "You help the network": the statement stays
  * (decided 2026-12-07: relay has no full off, so it is said, not asked), the
  * relay's cost moved to Settings → Network, where it is changed, and the

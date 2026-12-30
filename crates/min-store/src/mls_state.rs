@@ -27,8 +27,8 @@ use crate::{cells, now_ms, Result, Store, StoreError};
 /// min-ratchet is the high layer).
 pub const MLS_FINGERPRINT_LEN: usize = 16;
 
-/// Length of the `salt` half of the restore marker (RESTORE-MARKER-UNLINKABLE, wave 4,
-/// arm N). Same width as [`MLS_FINGERPRINT_LEN`], since both use one
+/// Length of the `salt` half of the restore marker (RESTORE-MARKER-UNLINKABLE).
+/// Same width as [`MLS_FINGERPRINT_LEN`], since both use one
 /// SHA-256; a separate constant exists only for readable signatures.
 pub const MLS_RESTORE_SALT_LEN: usize = 16;
 
@@ -129,15 +129,15 @@ impl Store {
         Ok(new)
     }
 
-    /// A-S1-RESTORE-SCAN-PREAUTH + RESTORE-MARKER-UNLINKABLE (wave 4, arm
-    /// N): find the `credential_pk` of the row whose `fingerprint` is blinded into
+    /// A-S1-RESTORE-SCAN-PREAUTH + RESTORE-MARKER-UNLINKABLE:
+    /// find the `credential_pk` of the row whose `fingerprint` is blinded into
     /// `blinded` under the given `salt`: an index SELECT over `idx_mls_state_marker`
     /// (leading column `epoch`, leftmost prefix), then a cheap hash comparison over the
     /// candidates of that `epoch`, WITHOUT unsealing any blob.
     ///
     /// Previously this was an exact `WHERE epoch = ? AND fingerprint = ?`: the `fingerprint`
     /// on the wire would be constant across every reconnect of one pair, so a passive
-    /// observer could correlate sessions (wave 3 measurement). Now the initiator sends a fresh
+    /// observer could correlate sessions (measured). Now the initiator sends a fresh
     /// `salt` on every attempt and `blinded = SHA-256(fingerprint‖salt)[:16]`
     /// (`min_packet::link::blind_restore_fingerprint`, a byte-identical copy of the formula
     /// here, see the comment on [`blind`]); an exact column equality cannot do this, so the
@@ -441,7 +441,7 @@ mod tests {
 
     #[test]
     fn find_by_marker_finds_target_among_many_candidates_on_same_epoch() {
-        // RESTORE-MARKER-UNLINKABLE (wave 4, arm N): the exact column equality was replaced by
+        // RESTORE-MARKER-UNLINKABLE: the exact column equality was replaced by
         // a scan over the candidates of ONE epoch. We prove that the scan really finds the right
         // one among many, not only when there is a single candidate (as in the test above).
         let mut s = Store::open_in_memory().unwrap();

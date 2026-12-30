@@ -35,9 +35,8 @@ import org.min.android.ui.theme.MinSpacing
 import org.min.android.ui.theme.minColors
 
 /*
- * TASK-676 (design page `target/design-review/chats-v1`, agreed 2026-12-09):
- * the parts the chat list and the Contacts tab share — one filled search
- * field for both (П1: they were two different fields side by side), the
+ * TASK-676: the parts the chat list and the Contacts tab share — one filled search
+ * field for both (they were two different fields side by side), the
  * empty state with its one action, and the caption over a list section.
  */
 
@@ -91,7 +90,7 @@ fun MinSearchField(
 /**
  * An empty list: a glyph in a round field, one title, one line, and the one
  * action that fills the list ([action] on [onAction]) — not a sentence that
- * names a button somewhere else (П6). [extra] sits between the line and
+ * names a button somewhere else. [extra] sits between the line and
  * the action (TASK-690: the empty Chats' "someone nearby / nobody").
  */
 @Composable

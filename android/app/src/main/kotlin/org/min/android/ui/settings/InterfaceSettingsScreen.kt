@@ -98,7 +98,7 @@ import org.min.android.ui.theme.minPalette
  * "Interface"). Each write goes through the persistent [InterfaceStore] and
  * survives a restart.
  *
- * TASK-815 (round 3, the mockup the user approved 2026-12-17): three blocks.
+ * TASK-815: three blocks.
  * How a chat looks — the message text size on a slider, a live sample of a
  * chat at that size on the chosen wallpaper, and the way to the wallpaper
  * ([onOpenWallpaper]); the theme as three cards with pictures, and the

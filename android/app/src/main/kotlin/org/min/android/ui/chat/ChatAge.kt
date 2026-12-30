@@ -33,7 +33,7 @@ internal fun ageOf(ms: Long): Age {
     }
 }
 
-/** The words of [age], short units as the design page has them. */
+/** The words of [age], in short units. */
 @Composable
 internal fun ageText(age: Age): String = stringResource(
     when (age.unit) {

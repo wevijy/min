@@ -11,9 +11,8 @@ import org.min.android.ui.nearby.bleReason
 
 /**
  * TASK-690 AC#2: the redesign moved every element of the onboarding; none
- * may be lost on the way. [BEFORE] is the table «old element → new place»
- * (§5 of the agreed design page, `target/design-review/onboarding-v1`, with
- * the decisions of 2026-12-12/13: the phrase stays in onboarding).
+ * may be lost on the way. [BEFORE] is the table «old element → new place». The
+ * phrase stays in onboarding.
  * One line per element the onboarding had before, conditional ones
  * included. A kept element must be an [OnboardingElement] of the agreed
  * part, and the file that draws the part must place it ([onboardingTag]);
@@ -129,7 +128,7 @@ class OnboardingPlacesTest {
 
     @Test
     fun every_onboarding_element_has_a_place() {
-        // Execution proof: the whole table is read, its rows as on the design page's map plus the decisions.
+        // Execution proof: the whole table is read, all its rows.
         assertEquals("rows of the table «old element → new place»", 35, BEFORE.size)
 
         val kept = BEFORE.filter { it.element != null }

@@ -104,7 +104,7 @@ fun NewChatDialog(
         }
     }
 
-    // TASK-719 (design audit №8): a sheet from below, as the other dialogs.
+    // TASK-719 (design audit #8): a sheet from below, as the other dialogs.
     MinSheet(onDismiss = onDismiss) {
         // TASK-190: in landscape or at font scale 1.3 the dialog is taller
         // than the window; it scrolls instead of cutting off its buttons.

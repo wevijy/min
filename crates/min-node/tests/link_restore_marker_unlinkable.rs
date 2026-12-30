@@ -9,8 +9,8 @@
 //! unchanging value — the very anonymity that the initiator's ephemerality
 //! (`link_initiator.rs:101`) should provide was cancelled by the marker.
 //!
-//! Fix (task `RESTORE-MARKER-BROADCASTS-MLS-EPOCH-IN-CLEAR`, wave 4
-//! arm K + the fix of arm N): on every attempt the initiator generates fresh
+//! Fix (task `RESTORE-MARKER-BROADCASTS-MLS-EPOCH-IN-CLEAR`):
+//! on every attempt the initiator generates fresh
 //! 16 bytes of `salt` and sends `blinded = SHA-256(fingerprint‖salt)[:16]` instead of the bare
 //! fingerprint. Two reconnects of one pair now give DIFFERENT bytes.
 //!
@@ -60,8 +60,8 @@ fn restore_marker_wire_bytes_differ_across_reconnects() {
     // ephemeral x25519/ed25519 of the initiator (`link_initiator.rs:101`,
     // `PrivateIdentity::generate()` on each call), which changes anyway
     // at every reconnect and masks the fact that the marker inside did not change at all.
-    // An isolated comparison of the field — the same separation as in the measurement of
-    // wave 3 (`LR len=118 marker_at=Some(94) needle_len=24`: 64/118 bytes —
+    // An isolated comparison of the field — the same separation as in the first
+    // measurement (`LR len=118 marker_at=Some(94) needle_len=24`: 64/118 bytes —
     // those are exactly both pubkeys, and the marker among them does not move).
     const RECONNECTS: usize = 8;
     let mut markers = Vec::with_capacity(RECONNECTS);

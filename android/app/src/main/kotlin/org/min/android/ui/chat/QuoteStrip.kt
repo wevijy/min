@@ -210,7 +210,7 @@ private fun QuoteIcon(icon: ImageVector) {
         modifier = Modifier
             .size(THUMB_SIZE)
             .clip(MinShapes.quoteThumb)
-            // TASK-719 (design audit №35): not surface2, the incoming bubble's colour.
+            // TASK-719 (design audit #35): not surface2, the incoming bubble's colour.
             .background(MaterialTheme.colorScheme.surface)
             .testTag(QuoteTags.ICON),
         contentAlignment = Alignment.Center,

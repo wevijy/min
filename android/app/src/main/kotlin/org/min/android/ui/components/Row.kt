@@ -22,7 +22,7 @@ import org.min.android.ui.theme.minColors
 const val FOREIGN_NAME_MAX_LINES = 2
 
 /**
- * Min's universal list-row string, from Min.html: left | (title/sub) | right.
+ * Min's universal list-row string: left | (title/sub) | right.
  * padding 12×16 (dense 8×16), gap 12, optional onClick.
  *
  * TASK-453: the title and the subtitle wrap, as in the system settings — a
@@ -49,7 +49,7 @@ fun MinRow(
         modifier = modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            // TASK-719 (design audit №48): dense was 12 as well and changed nothing.
+            // TASK-719 (design audit #48): dense was 12 as well and changed nothing.
             .padding(horizontal = MinSpacing.s16, vertical = if (dense) MinSpacing.s8 else MinSpacing.s12),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),

@@ -51,7 +51,7 @@ internal fun MemberCheckList(
                         role = Role.Checkbox,
                         onValueChange = { onToggle(hash) },
                     )
-                    // TASK-719 (design audit №32): a 48 dp row, not the checkbox's 20 plus 8.
+                    // TASK-719 (design audit #32): a 48 dp row, not the checkbox's 20 plus 8.
                     .heightIn(min = MinDimens.touchTarget)
                     .padding(vertical = MinSpacing.s4),
                 verticalAlignment = Alignment.CenterVertically,

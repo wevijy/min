@@ -87,7 +87,7 @@ fun AvatarColorSheet(
         mutableStateOf(saved ?: AvatarColor(hueOverride ?: nameHue(name), AUTO_SATURATION, AUTO_LIGHTNESS))
     }
     var auto by remember { mutableStateOf(saved == null) }
-    // TASK-719 (design audit №8): Min's sheet — its corners and handle.
+    // TASK-719 (design audit #8): Min's sheet — its corners and handle.
     MinSheet(onDismiss = onDismiss) {
         Column(
             // The sheet pads 12 at the sides and 24 below; together the 24 they had.

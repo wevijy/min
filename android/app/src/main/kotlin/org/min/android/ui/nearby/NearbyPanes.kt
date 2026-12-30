@@ -68,7 +68,7 @@ import uniffi.min_ffi.PeerLink
 private val FAB_CLEARANCE = 88.dp
 
 /**
- * TASK-676 (design page `chats-v1` §2, decisions 2 and 4): the Contacts tab
+ * TASK-676: the Contacts tab
  * as one list instead of the "Nearby / All" switch — the search over both
  * sections, the requests, the contacts next to the phone with "Message"
  * (TASK-593: every other Min device only as a count), one quiet line of
@@ -270,7 +270,7 @@ private fun LazyListScope.radioItems(
 
 /**
  * TASK-676 (decision 4): what searches nearby, as one quiet line that leads
- * to the network settings — the radar card with its pills is gone (П10).
+ * to the network settings — the radar card with its pills is gone.
  * A Bluetooth that cannot run adds a line with the reason and "Fix", which
  * removes the blocker (TASK-450: the system question, the permission dialog
  * or the location settings); a missing adapter has nothing to fix.

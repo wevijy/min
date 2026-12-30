@@ -67,11 +67,10 @@ import org.min.android.ui.theme.minColors
 import org.min.android.ui.theme.softFill
 
 /*
- * TASK-674 (design page `target/design-review/settings-v2`, agreed by the
- * decided 2026-12-09): the parts every settings screen is built from. A row says
+ * TASK-674: the parts every settings screen is built from. A row says
  * one short line under its title; the full explanation leaves the row for an
- * [InfoCard], opened by the (i) after the title (decision 1). Icons are
- * outline glyphs without tiles, in the secondary text tone (variant B, §9).
+ * [InfoCard], opened by the (i) after the title. Icons are
+ * outline glyphs without tiles, in the secondary text tone.
  */
 
 /** Size of the outline glyph at the start of a settings row. */
@@ -195,7 +194,7 @@ fun SettingsGroupLabel(text: String, count: Int? = null) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = MinSpacing.s28, end = MinSpacing.s28, top = MinSpacing.s20, bottom = MinSpacing.s8)
-            // TASK-719 (design audit №40): a heading for TalkBack, as [ListSectionLabel].
+            // TASK-719 (design audit #40): a heading for TalkBack, as [ListSectionLabel].
             .semantics(mergeDescendants = true) { heading() },
     ) {
         Text(
@@ -425,7 +424,7 @@ fun SettingsStackRow(
     icon: ImageVector? = null,
     subtitle: String? = null,
     titleEnd: (@Composable () -> Unit)? = null,
-    // TASK-719 (design audit №45): off is said as on [SettingsRow] — a grey title.
+    // TASK-719 (design audit #45): off is said as on [SettingsRow] — a grey title.
     enabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -513,7 +512,7 @@ fun TonalButton(
         modifier = if (wide) modifier.fillMaxWidth().heightIn(min = MinDimens.touchTarget) else modifier,
     ) {
         if (icon != null) {
-            // TASK-719 (design audit №41): the gap after the icon, not padding inside its 18 dp.
+            // TASK-719 (design audit #41): the gap after the icon, not padding inside its 18 dp.
             Icon(icon, null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(MinSpacing.s8))
         }

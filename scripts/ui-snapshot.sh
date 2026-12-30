@@ -8,7 +8,7 @@
 #
 # The output directory is emptied first, so the count is what THIS run produced:
 # a stale PNG from an earlier run must not read as a fresh render. Zero PNGs is a
-# failure, not a green. These are the agent's eyes, not a gate: renders differ
+# failure, not a green. These are for looking at, not a gate: renders differ
 # across machines, so nothing here is compared against a golden.
 set -uo pipefail
 

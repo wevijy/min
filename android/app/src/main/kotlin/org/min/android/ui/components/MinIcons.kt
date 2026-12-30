@@ -12,7 +12,7 @@ import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
 
 /**
- * Line icons of the app in the style of Min.html Icon (viewBox 24, stroke 1.7,
+ * Line icons of the app (viewBox 24, stroke 1.7,
  * round). The base stroke is black — recoloured via `Icon(tint = …)`
  * (ColorFilter.tint). A new icon is added here, not drawn in place.
  */
@@ -41,8 +41,7 @@ object MinIcons {
 
     /**
      * TASK-674: a glyph of the settings set, given as SVG path data so it
-     * stays the same drawing as on the agreed design page
-     * (`target/design-review/settings-v2`, §9). The stroke is [stroke]'s;
+     * stays the same drawing as in the design. The stroke is [stroke]'s;
      * [fill] is the solid part some glyphs have (the dark half of "Theme").
      */
     private fun svg(iconName: String, d: String, fill: String? = null): ImageVector =
@@ -396,7 +395,7 @@ object MinIcons {
         moveTo(18f, 6f); lineTo(6f, 18f)
     }
 
-    /** TASK-719 (design audit №33): erase the last digit of a PIN — a key with a cross, not "Back". */
+    /** TASK-719 (design audit #33): erase the last digit of a PIN — a key with a cross, not "Back". */
     val Backspace: ImageVector = stroke("backspace") {
         moveTo(9f, 5f); horizontalLineTo(21f); verticalLineTo(19f); horizontalLineTo(9f); lineTo(3f, 12f); close()
         moveTo(12f, 9f); lineToRelative(6f, 6f)
@@ -526,7 +525,7 @@ object MinIcons {
         arcToRelative(4f, 4f, 0f, false, false, 5.7f, 5.7f); lineToRelative(1f, -1f)
     }
 
-    // ── TASK-674: the settings set (design page §9, variant B: outline, no tiles).
+    // ── TASK-674: the settings set (outline, no tiles).
     // One glyph, one meaning: the shield is only Privacy, the lock only the app lock.
 
     val Bell: ImageVector = svg("bell", "M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0")
@@ -598,7 +597,7 @@ object MinIcons {
 
     val Person: ImageVector = svg("person", "M15.6 8a3.6 3.6 0 1 1 -7.2 0a3.6 3.6 0 1 1 7.2 0zM5 20c.8-3.6 3.6-5.6 7-5.6s6.2 2 7 5.6")
 
-    /** TASK-676: a channel's tile in the chat list (it was the Chats tab's glyph, П8). */
+    /** TASK-676: a channel's tile in the chat list (it was the Chats tab's glyph). */
     val Megaphone: ImageVector = svg("megaphone", "M4 10v4h3l8 4.5v-13L7 10zM18 9.5a3.5 3.5 0 0 1 0 5")
 
 }

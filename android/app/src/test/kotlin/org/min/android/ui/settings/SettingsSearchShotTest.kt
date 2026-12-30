@@ -20,7 +20,7 @@ import org.robolectric.annotation.GraphicsMode
  * TASK-726: the search in Settings — the magnifier on the tab, the empty
  * query, a query found by a synonym («пароль» finds the app lock), one typed
  * in the wrong layout and one that finds nothing — in both themes at font
- * 1.0 and 1.3 on a 360 dp phone. For the agent's eyes
+ * 1.0 and 1.3 on a 360 dp phone. To be looked at
  * (`build/outputs/roborazzi/726/`); not a golden, nothing is compared.
  */
 @RunWith(ParameterizedRobolectricTestRunner::class)

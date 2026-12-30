@@ -202,7 +202,7 @@ fun RecoveryGateScreen(
             style = MaterialTheme.typography.bodySmall,
         )
         Spacer(Modifier.height(MinSpacing.s24))
-        // TASK-719 (design audit №15): with an eye to check what was typed.
+        // TASK-719 (design audit #15): with an eye to check what was typed.
         // [SecretField] keeps `KEY-MATERIAL-TO-IME-NO-PASSWORD-KEYBOARD`.
         SecretField(
             value = pw,
@@ -223,7 +223,7 @@ fun RecoveryGateScreen(
         }
         Text(
             status,
-            // TASK-719 (design audit №17): a refusal in the error colour, as every field error.
+            // TASK-719 (design audit #17): a refusal in the error colour, as every field error.
             color = if (locked || error || writeFailed) MaterialTheme.colorScheme.error
             else MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.bodyMedium,
@@ -231,14 +231,14 @@ fun RecoveryGateScreen(
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
         Spacer(Modifier.height(MinSpacing.s16))
-        // TASK-719 (design audit №11): a restore from a file in progress turns
+        // TASK-719 (design audit #11): a restore from a file in progress turns
         // the button off too, and the gate shows that it is working.
         Button(
             onClick = { submit() },
             enabled = !locked && !busy && !restore.busy && pw.isNotEmpty(),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            // №39: this is a sign-in, not an unlock of the app lock.
+            // #39: this is a sign-in, not an unlock of the app lock.
             Text(stringResource(if (busy) R.string.backup_checking else R.string.recovery_sign_in))
         }
         if (restore.busy) {

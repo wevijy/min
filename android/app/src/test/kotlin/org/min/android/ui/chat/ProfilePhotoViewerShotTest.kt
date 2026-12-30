@@ -23,7 +23,7 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * TASK-830: a profile photo full screen, a contact's and one's own (with
  * «Изменить фото»), in both themes at font 1.0 and 1.3 on a 360 dp phone,
- * over a drawn square (no photo in the tree). For the agent's eyes
+ * over a drawn square (no photo in the tree). To be looked at
  * (`build/outputs/roborazzi/830/`); not a golden.
  */
 @RunWith(ParameterizedRobolectricTestRunner::class)

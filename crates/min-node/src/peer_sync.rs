@@ -37,8 +37,8 @@ use crate::propagation::sync::TRANSIENT_ID_LEN;
 /// **Measured, not chosen by eye** (decision F3 of §6.0 asks for a
 /// measurement). Scene `crates/min-sim/scenarios/prop_peer_sync.toml`, main
 /// arm, one offline envelope crossing S→A→B→R, 10 seeds per candidate, each
-/// candidate its own build. Pre-registration and logs:
-/// `target/gate-logs/prereg-tick.txt`. Delivery was 1.000 in all 40 runs and
+/// candidate its own build.
+/// Delivery was 1.000 in all 40 runs and
 /// `prop_ingest_stored` was 2 in all of them, so the arms differ in latency
 /// and in nothing else:
 ///

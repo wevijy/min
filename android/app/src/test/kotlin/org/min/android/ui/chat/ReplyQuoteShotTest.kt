@@ -27,7 +27,7 @@ import java.io.ByteArrayOutputStream
 
 /**
  * TASK-667: reply quotes of a picture, a video, a file and a text, above the
- * input field and in sent bubbles, for the agent's eyes
+ * input field and in sent bubbles, to be looked at
  * (`-Proborazzi.test.record=true` writes `build/outputs/roborazzi/quotes/`).
  * Not a golden: nothing is compared.
  */

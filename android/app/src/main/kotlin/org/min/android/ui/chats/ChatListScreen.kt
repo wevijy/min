@@ -413,7 +413,7 @@ fun ChatListScreen(
                     }
                 }
             }
-            // TASK-719 (design audit №28): the Contacts FAB's colours and 16 dp
+            // TASK-719 (design audit #28): the Contacts FAB's colours and 16 dp
             // margin, so the button does not move or change between the tabs.
             FloatingActionButton(
                 onClick = { showNewConv = true },
@@ -436,9 +436,9 @@ fun ChatListScreen(
 }
 
 /**
- * TASK-676 (design page `chats-v1` §1.1, 1.3): the title with search and
+ * TASK-676: the title with search and
  * Saved, or — while [searchOpen] — the search in its place: "←" closes it,
- * the field takes the keyboard at once (П1), "×" clears it.
+ * the field takes the keyboard at once, "×" clears it.
  */
 @Composable
 private fun ChatListHeader(
@@ -891,7 +891,7 @@ private fun PinMark(modifier: Modifier = Modifier) {
 }
 
 /**
- * TASK-676 (design page `chats-v1` §1.1, П7): the two lines of a feed row —
+ * TASK-676: the two lines of a feed row —
  * the name with the time at its end (in the accent while something is
  * unread), then [preview] with the pin and the unread count at its end. At
  * font 1.3 each line stays one line and the name and the message end in an
@@ -938,7 +938,7 @@ private fun RowScope.RowText(
 }
 
 /**
- * TASK-677 (question 7 of the design page `chats-v1`): how far one's own
+ * TASK-677: how far one's own
  * last message got, before the time, as in Telegram — the bubble's glyph
  * ([deliveryIcon]) and its words for TalkBack. The row's ground is not the
  * bubble's, so both ticks take the accent; ✓ and ✓✓ differ by shape. Not
@@ -984,7 +984,7 @@ private fun UnreadBadge(unread: Int, modifier: Modifier = Modifier) {
 /**
  * The last line of a 1:1 row: the draft after its accent prefix (TASK-572),
  * or the last message — a file, a photo or a voice note by a glyph of the
- * set instead of the emoji the preview text carries (TASK-676, П5).
+ * set instead of the emoji the preview text carries (TASK-676).
  */
 @Composable
 private fun RowPreview(item: FeedItem.Direct, modifier: Modifier) {
@@ -1031,7 +1031,7 @@ private fun PreviewKind.icon(): ImageVector = when (this) {
 internal fun previewGlyph(text: String): Pair<PreviewKind, String>? =
     PreviewKind.entries.firstOrNull { text.startsWith(it.mark + " ") }?.let { it to text.removePrefix(it.mark + " ") }
 
-/** The avatar of Saved: a bookmark in the primary tone, not a letter "S" like a person's (П4). */
+/** The avatar of Saved: a bookmark in the primary tone, not a letter "S" like a person's. */
 @Composable
 internal fun SavedAvatar(size: Dp, modifier: Modifier = Modifier) {
     Box(

@@ -80,7 +80,7 @@ fun ShowsErrorsInline(errors: Set<Int>) {
  * action that stays until closed (TASK-554). An error an open screen shows
  * itself ([ShowsErrorsInline]) is left in the slot for that screen.
  *
- * TASK-719 (design audit №7): it also shows every [MinNotices] notice — the
+ * TASK-719 (design audit #7): it also shows every [MinNotices] notice — the
  * result of an action — as a short snackbar, in place of the system toast.
  */
 @Composable
@@ -118,7 +118,7 @@ fun ErrorNoticeHost(
 }
 
 /**
- * TASK-719 (design audit №56): Min's snackbar — the card's corners instead of
+ * TASK-719 (design audit #56): Min's snackbar — the card's corners instead of
  * Material's 4 dp; the colours are the theme's inverse roles, set in `Theme.kt`.
  * Every snackbar of the app is drawn by this host.
  */

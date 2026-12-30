@@ -9,8 +9,7 @@ import org.min.android.MainSourceTree
 
 /**
  * TASK-674 AC#2: the redesign moved every settings row; none may be lost on
- * the way. [BEFORE] is the table «where each row went» (§10 of the agreed
- * design page, `target/design-review/settings-v2`): one line per row and
+ * the way. [BEFORE] is the table «where each row went»: one line per row and
  * setting the app had before the redesign, conditional ones included, with
  * the page it lives on now — after TASK-764 (the layout before TASK-720
  * again: the phrase, password and backup in Account, the lock in Privacy,
@@ -162,8 +161,8 @@ class SettingsPlacesTest {
 
     @Test
     fun every_setting_has_a_place() {
-        // Execution proof: the whole table is read, its 81 rows as on the
-        // design page (TASK-764: TASK-720's "Nodes" section is gone again).
+        // Execution proof: the whole table is read, all 81 rows
+        // (TASK-764: TASK-720's "Nodes" section is gone again).
         assertEquals("rows of the table «where each row went»", 81, BEFORE.size)
 
         val lost = BEFORE.filter { it.dropped == null && Setting.entries.none { s -> s.name == it.setting } }

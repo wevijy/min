@@ -178,7 +178,7 @@ internal fun CardShowPane(
         )
         CardButton(
             MinIcons.Link,
-            // TASK-719 (design audit №7): "Link copied" is the snackbar's; the label stays.
+            // TASK-719 (design audit #7): "Link copied" is the snackbar's; the label stays.
             stringResource(R.string.card_link),
             onLink,
             Modifier.weight(1f).fillMaxHeight().copyPulse(feedback).placeTag(ChatsPlace.CARD_LINK),

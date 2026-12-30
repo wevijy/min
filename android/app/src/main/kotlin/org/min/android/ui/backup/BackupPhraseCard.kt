@@ -297,7 +297,7 @@ private fun MnemonicDialog(
 ) {
     val words = phrase.split(" ").filter { it.isNotBlank() }
     val half = (words.size + 1) / 2
-    // TASK-719 (design audit №8): a sheet from below, as every other dialog of
+    // TASK-719 (design audit #8): a sheet from below, as every other dialog of
     // the app, not a window in the middle. TASK-194: the phrase is on screen,
     // and the sheet is a window of its own — it sets FLAG_SECURE itself.
     MinSheet(onDismiss = onDismiss, secure = true) {
@@ -319,7 +319,7 @@ private fun MnemonicDialog(
                                 text = "${col * half + i + 1}. $w",
                                 color = MaterialTheme.colorScheme.onSurface,
                                 // SEC-17 UI: a 24-word phrase is smaller, so that it fits.
-                                // TASK-719 (design audit №50): tabular figures, not monospace.
+                                // TASK-719 (design audit #50): tabular figures, not monospace.
                                 style = (if (words.size > 12) MaterialTheme.typography.bodyMedium
                                         else MaterialTheme.typography.bodyLarge).copy(fontFeatureSettings = TabularFigures),
                                 modifier = Modifier.padding(vertical = MinSpacing.s4),
@@ -405,7 +405,7 @@ private fun BackupGateDialog(
 
     MinDialog(
         onDismissRequest = onDismiss,
-        // TASK-719 (design audit №15): a PIN is typed here; kept off screen recordings.
+        // TASK-719 (design audit #15): a PIN is typed here; kept off screen recordings.
         secure = true,
         title = { Text(stringResource(R.string.id_gate_title)) },
         text = {
@@ -469,7 +469,7 @@ private fun BackupGateDialog(
                 },
             ) {
                 // TASK-558: the check (and its throttle pause) shows as work.
-                // TASK-719 (design audit №39): it confirms who you are, it unlocks nothing.
+                // TASK-719 (design audit #39): it confirms who you are, it unlocks nothing.
                 Text(stringResource(if (inFlight) R.string.applock_checking else R.string.action_confirm))
             }
         },

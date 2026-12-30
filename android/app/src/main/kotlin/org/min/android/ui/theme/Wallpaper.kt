@@ -152,8 +152,7 @@ private fun DrawScope.drawTile(pattern: WallpaperPattern, line: Color) {
     }
 }
 
-// The geometry of each tile, in dp, as drawn on the agreed mockup
-// (`target/design/1217/index.html`, `patternSvg`).
+// The geometry of each tile, in dp.
 private const val THIN_LINE = 1.1f
 private const val WAVE_LINE = 1.5f
 private const val MESH_NODE_RADIUS = 2.4f

@@ -24,8 +24,8 @@ import org.robolectric.RuntimeEnvironment
  * TASK-676: the chat row after the redesign. Decision 3 — Saved's long
  * press offers only Pin: on Saved, Delete contact erased every note and
  * Block hid Saved from the list (the task file has the code path). Decision
- * 5 — the peek promises in words about the peer. П5 — a file, a photo, a
- * voice note go by a glyph, not by the emoji in the preview text.
+ * 5 — the peek promises in words about the peer. A file, a photo, a
+ * voice note goes by a glyph, not by the emoji in the preview text.
  */
 @RunWith(RobolectricTestRunner::class)
 class SavedRowTest {

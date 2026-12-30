@@ -218,7 +218,7 @@ fn a_salt_of_the_wrong_length_is_an_error_and_stays() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// TASK-284, wave 4 (B F2): the first creates on an empty directory raced
+/// TASK-284: the first creates on an empty directory raced
 /// on one fixed `.identity_salt.tmp`, and a loser's rename failed with
 /// `ENOENT` (63 of 128 creates). Every create succeeds, on one salt.
 #[test]

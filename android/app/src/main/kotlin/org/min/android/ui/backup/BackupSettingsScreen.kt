@@ -606,7 +606,7 @@ private fun AcknowledgeDialog(onContinue: () -> Unit, onDismiss: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(top = MinSpacing.s12),
                 )
-                // TASK-719 (design audit №53): the words tick the box too — one
+                // TASK-719 (design audit #53): the words tick the box too — one
                 // toggle for the whole row, as the member list's.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -641,7 +641,7 @@ private fun RecoveryVerifyDialog(
     var error by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    // TASK-719 (design audit №12): while the check runs the dialog does not
+    // TASK-719 (design audit #12): while the check runs the dialog does not
     // close, says it is checking and takes no Cancel.
     MinDialog(
         onDismissRequest = onDismiss,
@@ -671,7 +671,7 @@ private fun RecoveryVerifyDialog(
                     if (ok) onVerified(pw) else error = true
                 }
             }) {
-                // №39: it confirms an export, it unlocks nothing.
+                // #39: it confirms an export, it unlocks nothing.
                 Text(stringResource(if (busy) R.string.backup_checking else R.string.action_confirm))
             }
         },
@@ -772,7 +772,7 @@ internal fun <T> RestoreSecretHost(
 
 /**
  * The account password and the 24 words that open a chosen backup file.
- * TASK-719 (design audit №3): with either typed, a swipe, a tap outside or
+ * TASK-719 (design audit #3): with either typed, a swipe, a tap outside or
  * Back asks before throwing them away; the file would be chosen anew.
  */
 @Composable
@@ -897,7 +897,7 @@ internal fun WipeConfirmDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            // TASK-719 (design audit №14): «стереть» typed in lower case counts too.
+            // TASK-719 (design audit #14): «стереть» typed in lower case counts too.
             DialogPrimaryButton(stop = true, enabled = typed.trim().equals(token, ignoreCase = true), onClick = onConfirm) {
                 Text(
                     stringResource(R.string.backup_wipe_confirm),
@@ -912,7 +912,7 @@ internal fun WipeConfirmDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
 
 /**
  * A password field of the backup dialogs; [digits] — the app-lock PIN,
- * on the digit keyboard (TASK-719, design audit №15). Both the backup
+ * on the digit keyboard (TASK-719, design audit #15). Both the backup
  * password and the recovery password pass through it; [SecretField] keeps
  * the keyboard's learning off.
  */

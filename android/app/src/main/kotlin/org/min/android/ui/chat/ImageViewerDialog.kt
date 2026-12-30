@@ -203,7 +203,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ViewerPanels(
                 .padding(start = MinSpacing.s20, end = MinSpacing.s20, top = MinSpacing.s16, bottom = MinSpacing.s24),
         ) {
             if (image.origin.caption.isNotBlank()) {
-                // TASK-719 (design audit №36): a long caption does not cover the
+                // TASK-719 (design audit #36): a long caption does not cover the
                 // picture; the whole of it stays in the bubble.
                 Text(
                     image.origin.caption,
@@ -416,5 +416,5 @@ private fun ImageViewerFailedPreview() {
     }
 }
 
-/** Lines of a caption over the picture (TASK-719, design audit №36). */
+/** Lines of a caption over the picture (TASK-719, design audit #36). */
 private const val CAPTION_MAX_LINES = 4

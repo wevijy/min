@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.dp
 import org.min.android.ui.theme.minColors
 
 /**
- * The Min logo — the "fold-m" concept (MinLogos.fold, Min.html): two intersecting
+ * The Min logo — two intersecting
  * chevrons, the second stroke is the accent. viewBox 32, stroke 2.4 round.
  */
 @Composable

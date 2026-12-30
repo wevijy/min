@@ -107,7 +107,7 @@ internal fun LinkField(link: CardLink, onPaste: (String) -> Unit, onClear: () ->
 private fun PasteButton(onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            // TASK-719 (design audit №32): the 48 dp minimum, not 40.
+            // TASK-719 (design audit #32): the 48 dp minimum, not 40.
             .heightIn(min = MinDimens.touchTarget)
             .clip(MinShapes.inputFieldButton)
             .background(MaterialTheme.minColors.accent.copy(alpha = PASTE_TINT))

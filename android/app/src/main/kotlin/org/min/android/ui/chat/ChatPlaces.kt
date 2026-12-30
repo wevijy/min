@@ -5,8 +5,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 
 /**
- * TASK-691: the parts of the 1:1 chat after the redesign — the sections of
- * the agreed design page (`target/design-review/chat-v1`).
+ * TASK-691: the parts of the 1:1 chat after the redesign — by section.
  */
 enum class ChatPlace {
     /** §1 — the header: back, avatar and name, the line about the peer, search. */

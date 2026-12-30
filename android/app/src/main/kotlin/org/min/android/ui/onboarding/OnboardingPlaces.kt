@@ -5,10 +5,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 
 /**
- * TASK-690: the screens of the onboarding after the redesign — the frames of
- * the agreed design page (`target/design-review/onboarding-v1`), with the
- * decisions of 2026-12-12/13 on top: the phrase stays in onboarding,
- * after "Connection nearby".
+ * TASK-690: the screens of the onboarding after the redesign by
+ * step. The phrase stays in onboarding, after "Connection nearby".
  */
 enum class OnboardingPart {
     /** 1.x — acquaintance and name. */

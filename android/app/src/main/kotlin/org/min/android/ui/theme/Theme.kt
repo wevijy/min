@@ -15,7 +15,7 @@ import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.graphics.lerp
 
 /**
- * Palette extension: keys of Min.html that the Material3 ColorScheme does not
+ * Palette extension: keys that the Material3 ColorScheme does not
  * cover directly (accent/bubble/text2-3 etc.). Access —
  * [MaterialTheme.minColors].
  */

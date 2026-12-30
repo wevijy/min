@@ -193,7 +193,7 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s12, bottom = MinSpacing.s4),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // TASK-719 (design audit №20): while the journal is read the
+                    // TASK-719 (design audit #20): while the journal is read the
                     // button says so and takes no second tap.
                     TonalButton(
                         stringResource(if (report != null) R.string.about_share_log_busy else R.string.about_share_log),
@@ -350,7 +350,7 @@ private fun InfoRow(label: String, value: String, mono: Boolean = false) {
         Text(
             value,
             color = MaterialTheme.colorScheme.onSurface,
-            // TASK-719 (design audit №50): figures of one width, in the app's font.
+            // TASK-719 (design audit #50): figures of one width, in the app's font.
             style = if (mono) MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = TabularFigures)
             else MaterialTheme.typography.bodyMedium,
         )

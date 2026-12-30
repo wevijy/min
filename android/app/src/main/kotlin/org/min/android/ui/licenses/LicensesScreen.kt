@@ -75,7 +75,7 @@ fun LicensesScreen(onBack: () -> Unit) {
     val entries = (state as? CatalogState.Ready)?.entries
     val open = openIndex?.let { entries?.getOrNull(it) }
     BackHandler(enabled = openIndex != null) { openIndex = null }
-    // TASK-719 (design audit №19): held here, above the list that leaves
+    // TASK-719 (design audit #19): held here, above the list that leaves
     // while a licence is open, so Back returns to the same place.
     val listState = rememberLazyListState()
 
@@ -181,7 +181,7 @@ private fun EntryRow(entry: LicenseEntry, onClick: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
             )
         }
-        // TASK-719 (design audit №46): the 18 dp chevron of every other row.
+        // TASK-719 (design audit #46): the 18 dp chevron of every other row.
         Icon(MinIcons.Chevron, contentDescription = null, tint = MaterialTheme.minColors.text3, modifier = Modifier.size(18.dp))
     }
 }

@@ -21,7 +21,7 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * TASK-402: the crop screen of the profile photo in both themes at font 1.0
  * and 1.3 on a 360 dp phone, over a drawn picture (no photo in the tree).
- * For the agent's eyes (`build/outputs/roborazzi/402/`); not a golden.
+ * To be looked at (`build/outputs/roborazzi/402/`); not a golden.
  */
 @RunWith(ParameterizedRobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)

@@ -74,7 +74,7 @@ import org.min.android.ui.theme.LongTextProvider
 import androidx.compose.ui.tooling.preview.PreviewParameter
 
 /**
- * Message bubble (Min.html Bubble, Variant A): asymmetric corners, status.
+ * Message bubble: asymmetric corners, status.
  * MSGR-EPHEMERAL E3: with [ChatMsg.disappears] —
  * a subtle, honest clock label (NOT a live countdown: a ticking timer
  * would imply enforced precision, which the feature does not have — the recipient
@@ -477,7 +477,7 @@ private fun BubbleFile(
             modifier = Modifier
                 .padding(bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8)
                 .clip(MinShapes.inBubbleChip)
-                // TASK-719 (design audit №35): not surface2, the incoming bubble's colour.
+                // TASK-719 (design audit #35): not surface2, the incoming bubble's colour.
                 .background(MaterialTheme.colorScheme.surface)
                 .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
         ) {
@@ -792,7 +792,7 @@ private fun ReactionChip(emoji: String, isMine: Boolean) {
     val bg = if (isMine) {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
     } else {
-        // TASK-719 (design audit №35): not surface2, the incoming bubble's colour.
+        // TASK-719 (design audit #35): not surface2, the incoming bubble's colour.
         MaterialTheme.colorScheme.surface
     }
     Box(

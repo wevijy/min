@@ -177,7 +177,7 @@ fun ChatScreen(
     var pendingReply by chatDraft::reply
     // MSGR-EDITDEL B5: state for EditDialog (opened by tapping Edit
     // in the Bubble menu; closed after save/cancel).
-    // TASK-633 п.9: the edit dialog and its text outlive a rotation; the
+    // TASK-633: the edit dialog and its text outlive a rotation; the
     // text stays out of the saved-state Bundle (KeptInput).
     val editing = rememberKeptInput("edit-message:$peerHashHex")
     val editingMsg = editing.target?.let { id -> messages.firstOrNull { it.id == id } }
@@ -1345,7 +1345,7 @@ internal suspend fun pictureSend(
 }
 
 private fun refuseTooLarge(ctx: android.content.Context, limit: Int) {
-    // TASK-719 (design audit №7): a Min snackbar, not a system toast.
+    // TASK-719 (design audit #7): a Min snackbar, not a system toast.
     MinNotices.say(ctx.getString(R.string.attach_too_large, limit / BYTES_PER_MIB))
 }
 

@@ -87,7 +87,7 @@ import androidx.compose.runtime.LaunchedEffect
 import org.min.android.ui.chat.ProfilePhotoViewerDialog
 
 /**
- * MSGR-VERIFY, TASK-676 (design page `chats-v1` §4): the contact card,
+ * MSGR-VERIFY, TASK-676: the contact card,
  * opened from the chat header. Who it is, where it is now and whether it is
  * verified; then the two ways to verify, the surer first:
  *  - **In person:** each scans the other's card → auto-verified (UX-C scan
@@ -213,8 +213,7 @@ fun VerifyScreen(
 }
 
 /**
- * TASK-678 (question 6 of the design page `chats-v1`, decisions
- * 2026-12-09 and 2026-12-12): the card top to bottom — who it is; what is
+ * TASK-678: the card top to bottom — who it is; what is
  * done about the person (rename, mute, disappearing messages); the check
  * ([checks]); the connection ([link], TASK-691); then Block and Delete
  * contact in red at the bottom, behind the chat row's confirmations.
@@ -402,7 +401,7 @@ private fun PeerLinkGroup(
                     if (pair != null) {
                         bugReport = BugReportRequest(pair)
                     } else {
-                        // TASK-719 (design audit №7): a Min snackbar, not a system toast.
+                        // TASK-719 (design audit #7): a Min snackbar, not a system toast.
                         MinNotices.say(resources.getString(R.string.chat_ask_bug_report_failed))
                     }
                 }
@@ -415,7 +414,7 @@ private fun PeerLinkGroup(
 /**
  * The top of the card: the avatar (TASK-658: the chat header's one flies
  * into it), the name, where the contact is — the words of Contacts — and
- * whether it is verified (П15: before, only the switch at the bottom said so).
+ * whether it is verified (before, only the switch at the bottom said so).
  */
 @Composable
 private fun PeerHead(
@@ -471,7 +470,7 @@ internal fun VerifiedChip(verified: Boolean, modifier: Modifier = Modifier) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s4),
     ) {
-        // TASK-719 (design audit №33, decided 2026-12-13): "verified" is the shield.
+        // TASK-719 (design audit #33, decided 2026-12-13): "verified" is the shield.
         Icon(if (verified) MinIcons.Shield else MinIcons.Info, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
         Text(
             stringResource(if (verified) R.string.peer_verified else R.string.peer_unverified),
@@ -543,7 +542,7 @@ internal fun VerifyScanButton(onScan: () -> Unit) {
 
 /**
  * The 40 digits as 8 groups of 5 in a grid of four, in the text face with
- * digits of one width — not monospace (П15). Unwrapped at font 1.3.
+ * digits of one width — not monospace. Unwrapped at font 1.3.
  */
 @Composable
 private fun NumberGrid(number: String?) {

@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
 
 /**
- * TASK-719 (design audit №7, decision 2026-12-13): the one way the
+ * TASK-719 (design audit #7, decision 2026-12-13): the one way the
  * app tells the result of an action — copied, saved, failed — a Min
  * snackbar at the bottom, shown by [ErrorNoticeHost] over every screen. No
  * system toast. An error in what was typed is said under its field instead

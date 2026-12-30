@@ -1038,7 +1038,7 @@ class MinApp : Application() {
         set(value) = prefs.edit().putBoolean(KEY_TCP_ON, value).apply()
 
     /**
-     * TASK-690 (decided 2026-12-13, form «Б»): the answer of onboarding's
+     * TASK-690 (decided 2026-12-13, form B): the answer of onboarding's
      * "Nearby only" / "Nearby and over the internet"; null until given.
      * Kept apart from [tcpOn], which mirrors the active nodes and is
      * rewritten by [MinService] on every transport change: the answer is

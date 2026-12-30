@@ -70,7 +70,7 @@ internal fun List<FeedItem>.inFolder(folder: ChatFolder): List<FeedItem> = when 
 internal fun folderTabsShown(feed: List<FeedItem>): Boolean = feed.any { it !is FeedItem.Direct }
 
 /**
- * TASK-676 (design page `chats-v1` §1.7): the folders as pills — the
+ * TASK-676: the folders as pills — the
  * selected one filled in the primary tone, each with its unread count.
  */
 @Composable

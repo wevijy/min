@@ -160,7 +160,7 @@ fun ChatMsg.deleteRef(): ChatMessageRef? = when {
 }
 
 /**
- * TASK-719 (design audit №2): the text the bubble shows — the edit when there
+ * TASK-719 (design audit #2): the text the bubble shows — the edit when there
  * is one, else the original. The bubble, the message sheet and Copy read
  * this one, so the sheet never shows or copies a text the bubble replaced.
  */

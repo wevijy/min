@@ -106,7 +106,7 @@ fun NewConversationSheet(
     onNewGroup: () -> Unit,
     onNewChannel: () -> Unit,
 ) {
-    // TASK-719 (design audit №8): Min's sheet — its corners and handle.
+    // TASK-719 (design audit #8): Min's sheet — its corners and handle.
     MinSheet(onDismiss = onDismiss, edgeToEdge = true) {
         LazyColumn {
             item(key = "title") {

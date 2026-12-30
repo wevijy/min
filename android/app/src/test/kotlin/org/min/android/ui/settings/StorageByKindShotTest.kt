@@ -29,8 +29,8 @@ import uniffi.min_ffi.KindFilesUsage
 /**
  * TASK-813 step 2: "Data and storage" with the files of chats by kind, and
  * the delete sheet with kinds and sides to tick, in both themes at font 1.0
- * and 1.3 on a 360 dp phone, on the numbers of the design's round 3. For
- * the agent's eyes (`build/outputs/roborazzi/813/`); not a golden.
+ * and 1.3 on a 360 dp phone, on the numbers of the design. To
+ * be looked at (`build/outputs/roborazzi/813/`); not a golden.
  */
 @RunWith(ParameterizedRobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)

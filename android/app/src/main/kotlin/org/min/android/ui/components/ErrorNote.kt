@@ -45,7 +45,7 @@ fun ErrorNote(@StringRes text: Int, onDismiss: () -> Unit, modifier: Modifier = 
 }
 
 /**
- * TASK-719 (design audit №17): why a field or a form cannot go on, under it.
+ * TASK-719 (design audit #17): why a field or a form cannot go on, under it.
  * One look for all of them — the error colour (warn is the accent in the
  * dark theme, a warning, not a refusal) — and read out when it appears.
  * A blank [text] keeps the line's height for an error to come.

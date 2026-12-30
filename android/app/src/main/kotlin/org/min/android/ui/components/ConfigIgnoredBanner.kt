@@ -59,7 +59,7 @@ fun ConfigIgnoredBanner(fallback: ConfigFallback, modifier: Modifier = Modifier)
         ConfigFallbackReason.UNSUPPORTED -> R.string.cfg_ignored_unsupported
         ConfigFallbackReason.UNKNOWN -> R.string.cfg_ignored_unknown
     }
-    // TASK-676 (design page `chats-v1` §1.2): a calm attention card, as on
+    // TASK-676: a calm attention card, as on
     // the settings hub, not a red strip — the node works, only not on the file.
     Row(
         modifier = modifier

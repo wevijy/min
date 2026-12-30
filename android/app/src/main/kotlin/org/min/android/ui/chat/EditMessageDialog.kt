@@ -19,7 +19,7 @@ import org.min.android.ui.takeWithoutSplitting
  * kept by the caller across a rotation (TASK-633). Save sends the trimmed
  * text and is off while it is empty or unchanged.
  *
- * TASK-719 (design audit №4): a changed text is not thrown away by a swipe,
+ * TASK-719 (design audit #4): a changed text is not thrown away by a swipe,
  * a tap outside or Back — the dialog asks first ([MinDialog.discardGuard]).
  */
 @Composable

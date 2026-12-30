@@ -170,7 +170,7 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
                                     true
                                 }
                                 if (step is RecoveryStep.Failed) {
-                                    // TASK-719 (design audit №7): a Min snackbar, not a system toast.
+                                    // TASK-719 (design audit #7): a Min snackbar, not a system toast.
                                     MinNotices.say(resources.getString(step.notice))
                                 } else {
                                     bio = vault.isBiometricEnabled()
@@ -269,7 +269,7 @@ internal fun PinSetDialog(
     val match = pin == confirm
     MinDialog(
         onDismissRequest = onDismiss,
-        // TASK-719 (design audit №15): a new PIN is typed here; kept off screen recordings.
+        // TASK-719 (design audit #15): a new PIN is typed here; kept off screen recordings.
         secure = true,
         dismissible = !saving,
         discardGuard = pin.isNotEmpty() || confirm.isNotEmpty(),
@@ -340,7 +340,7 @@ private fun PinVerifyDialog(
     var failure by remember { mutableStateOf<Int?>(null) }
     var inFlight by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    // TASK-719 (design audit №12, №15): kept off screen recordings, and
+    // TASK-719 (design audit #12, #15): kept off screen recordings, and
     // while the check runs it neither closes nor takes Cancel.
     MinDialog(
         onDismissRequest = onDismiss,
@@ -402,7 +402,7 @@ private fun PinVerifyDialog(
     )
 }
 
-/** A PIN field: digits only, at most 12, on the digit keyboard ([SecretField], full width — audit №16). */
+/** A PIN field: digits only, at most 12, on the digit keyboard ([SecretField], full width — audit #16). */
 @Composable
 private fun NumberField(value: String, onChange: (String) -> Unit, label: String) {
     SecretField(value, { s -> onChange(s.filter { it.isDigit() }.take(12)) }, label, digits = true)

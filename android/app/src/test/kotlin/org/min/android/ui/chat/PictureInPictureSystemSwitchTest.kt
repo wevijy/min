@@ -21,7 +21,7 @@ import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowAppOpsManager
 
 /**
- * TASK-719 (design audit №6): with picture-in-picture turned off for Min in
+ * TASK-719 (design audit #6): with picture-in-picture turned off for Min in
  * the system settings, the player's button did nothing — the system refused
  * and the refusal went only to the log. The button is not offered then.
  */

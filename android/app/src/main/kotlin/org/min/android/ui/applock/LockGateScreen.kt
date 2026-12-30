@@ -250,7 +250,7 @@ fun LockGateScreen(
         Text(
             status,
             color = when {
-                // TASK-719 (design audit №17): a refusal in the error colour, as every field error.
+                // TASK-719 (design audit #17): a refusal in the error colour, as every field error.
                 lockRemaining > 0 || error || writeFailed || tooShort -> MaterialTheme.colorScheme.error
                 inFlight -> MaterialTheme.minColors.text2
                 else -> MaterialTheme.colorScheme.onBackground
@@ -363,7 +363,7 @@ private fun KeypadKey(label: String, enabled: Boolean, onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         when (label) {
-            // TASK-719 (design audit №33): erase is a backspace key, confirm a
+            // TASK-719 (design audit #33): erase is a backspace key, confirm a
             // check — not "Back" and the paper plane of Send.
             "del" -> Icon(
                 MinIcons.Backspace,

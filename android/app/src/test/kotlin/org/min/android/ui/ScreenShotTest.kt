@@ -46,7 +46,7 @@ import org.robolectric.shadows.ShadowLooper
 import uniffi.min_ffi.NodeEvent
 
 /**
- * TASK-560: whole top-level screens rendered on the JVM, for the agent's eyes
+ * TASK-560: whole top-level screens rendered on the JVM to be looked at
  * (`scripts/ui-snapshot.sh` writes them to `build/outputs/roborazzi/screens/`).
  * The component previews cover parts; these are what a person sees on a
  * phone: chat list, chat, settings hub, onboarding, lock and recovery gates.

@@ -21,7 +21,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * TASK-719 (design audit №19): Back from a licence text put the list back
+ * TASK-719 (design audit #19): Back from a licence text put the list back
  * at its top; whoever read the list down to an entry lost the place.
  */
 @RunWith(RobolectricTestRunner::class)

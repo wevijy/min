@@ -65,7 +65,7 @@
 //! the group's shared secret) — unseal does not take part in the CHECK path at all, even
 //! when a node has several foreign 1:1 sessions on one `epoch` (see
 //! `min-store/src/mls_state.rs::mls_state_find_by_marker`,
-//! RESTORE-MARKER-UNLINKABLE, wave 4 arm N).
+//! RESTORE-MARKER-UNLINKABLE).
 //!
 //! **`DriftDetected` was removed, because there is nothing to tie it to the peer's identity.**
 //! It was issued when ONE `epoch` matched — and an epoch is a small integer
@@ -160,7 +160,7 @@ impl std::fmt::Debug for RestoreOutcome {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ScanCost {
     /// 0 (miss) or 1 (hit found). RESTORE-MARKER-UNLINKABLE
-    /// (wave 4 arm N): under the hood the lookup now compares blinded
+    ///: under the hood the lookup now compares blinded
     /// hashes over ALL candidates of the target `epoch` (not a point lookup on a column),
     /// so the SQL work grows with the number of foreign 1:1 sessions on this epoch —
     /// but this work (a cheap SHA-256) is NOT counted here: this field
@@ -472,7 +472,7 @@ mod tests {
         assert_eq!(cost.sessions_decoded, 1, "the check cost one decode");
     }
 
-    /// RESTORE-MARKER-UNLINKABLE (wave 4 arm N) — a guard of a NEW invariant,
+    /// RESTORE-MARKER-UNLINKABLE — a guard of a NEW invariant,
     /// which did not exist before blinding: several FOREIGN 1:1 sessions on
     /// ONE AND THE SAME epoch as the one in the marker (not beside the epoch, as in
     /// `garbage_marker_costs_nothing_regardless_of_table_size` above) — none

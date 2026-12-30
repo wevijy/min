@@ -33,7 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Avatar "gradient + initial" from the name — the formula matches Min.html Avatar:
+ * Avatar "gradient + initial" from the name:
  * hue = (code0*37 + code1*7) % 360, s=30%, gradient hsl(h,32%) → hsl(h+25,22%)
  * under 135° (top-left → bottom-right). The initial is the first letter/digit, white.
  *
@@ -113,7 +113,7 @@ fun Avatar(
                         text = initial,
                         color = ink,
                         fontWeight = FontWeight.SemiBold,
-                        // TASK-719 (design audit №55): sized from the circle in dp, so a
+                        // TASK-719 (design audit #55): sized from the circle in dp, so a
                         // larger system font does not push the letter out of it.
                         fontSize = with(LocalDensity.current) { (size * 0.42f).toSp() },
                     )

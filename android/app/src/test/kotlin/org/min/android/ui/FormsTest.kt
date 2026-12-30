@@ -187,7 +187,7 @@ class FormsTest {
     }
 
     /**
-     * TASK-719 (design audit №3, №4): two dialogs threw typed input away on
+     * TASK-719 (design audit #3, #4): two dialogs threw typed input away on
      * a swipe, a tap outside or Back — the password and 24 words of a backup
      * restore, and the edit of a message. Each now asks first; each closes
      * at once while nothing is typed or changed (the live control).
@@ -226,7 +226,7 @@ class FormsTest {
         }
         compose.waitForIdle()
 
-        // №3, control: the restore dialog with nothing typed closes on Back.
+        // #3, control: the restore dialog with nothing typed closes on Back.
         systemBack()
         assertEquals("an empty restore dialog closes on Back", 1, dismissed)
         dismissed = 0
@@ -241,7 +241,7 @@ class FormsTest {
         compose.waitForIdle()
         assertEquals("Discard closes it", 1, dismissed)
 
-        // №4, control: the edit dialog with the text unchanged closes on Back.
+        // #4, control: the edit dialog with the text unchanged closes on Back.
         dismissed = 0
         which.value = "edit"
         compose.waitForIdle()
@@ -258,7 +258,7 @@ class FormsTest {
     }
 
     /**
-     * TASK-719 (design audit №14): the word that confirms the wipe counts
+     * TASK-719 (design audit #14): the word that confirms the wipe counts
      * in any case; typed in lower case it left a grey button and no reason.
      */
     @Test

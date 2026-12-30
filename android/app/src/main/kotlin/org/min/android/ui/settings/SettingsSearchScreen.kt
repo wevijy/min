@@ -55,7 +55,7 @@ import org.min.android.ui.theme.MinSpacing
 import org.min.android.ui.theme.minColors
 
 /**
- * TASK-726 (decided 2026-12-17, mockup `target/design/1217` §726): search in
+ * TASK-726 (decided 2026-12-17): search in
  * Settings, as Telegram has it. The field takes the keyboard on the first
  * open; results follow each letter, the match lit; a row found by a synonym
  * says by which word. An empty query shows a hint and the sections, and so

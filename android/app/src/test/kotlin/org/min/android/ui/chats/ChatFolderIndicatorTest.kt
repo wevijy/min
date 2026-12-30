@@ -17,10 +17,10 @@ import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner
 
 /**
- * TASK-676 (design page `chats-v1` §1.7): the selected chat folder is a
+ * TASK-676: the selected chat folder is a
  * filled pill, as wide as its tab — not told from the others by the text
- * colour alone (the reason the old underline had a test of its width). And
- * decision 1: the tabs appear only once there is a group or a channel.
+ * colour alone (the reason the old underline had a test of its width). The
+ * tabs appear only once there is a group or a channel.
  */
 @RunWith(RobolectricTestRunner::class)
 class ChatFolderIndicatorTest {

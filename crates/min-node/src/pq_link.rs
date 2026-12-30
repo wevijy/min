@@ -159,7 +159,7 @@ pub fn build_pq_restore_link_request(
     let ed_eph = PrivateIdentity::generate();
     let initiator_ed25519_pub = ed_eph.public().sign_pub_bytes();
 
-    // RESTORE-MARKER-UNLINKABLE (wave 4 arm N): a fresh salt on every
+    // RESTORE-MARKER-UNLINKABLE: a fresh salt on every
     // call, mirroring classical `link::initiator::build_restore_link_request`.
     let mut salt = [0u8; 16];
     rand::rng().fill_bytes(&mut salt);

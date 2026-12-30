@@ -167,7 +167,7 @@ fun FileRefChip(
     Column(
         modifier = modifier
             .clip(MinShapes.inBubbleChip)
-            // TASK-719 (design audit №35): surface2 is the incoming bubble's own
+            // TASK-719 (design audit #35): surface2 is the incoming bubble's own
             // colour, so a tile in it vanished; surface stands off both bubbles.
             .background(MaterialTheme.colorScheme.surface)
             .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
@@ -190,7 +190,7 @@ fun FileRefChip(
                 modifier = Modifier.fileTap(enabled = whole) { menuOpen = true },
             ) {
                 Icon(MinIcons.File, null, tint = MaterialTheme.minColors.text2, modifier = Modifier.size(18.dp))
-                // TASK-719 (design audit №36): the size and the length on their own
+                // TASK-719 (design audit #36): the size and the length on their own
                 // line, so a long name no longer cuts them off.
                 Column(modifier = Modifier.padding(start = MinSpacing.s8)) {
                     (meta?.name ?: fallbackName)?.let { name ->
@@ -250,7 +250,7 @@ fun PreparingFileChip(name: String, sizeBytes: Long, onCancel: () -> Unit, modif
     Column(
         modifier = modifier
             .clip(MinShapes.inBubbleChip)
-            // TASK-719 (design audit №35): surface2 is the incoming bubble's own
+            // TASK-719 (design audit #35): surface2 is the incoming bubble's own
             // colour, so a tile in it vanished; surface stands off both bubbles.
             .background(MaterialTheme.colorScheme.surface)
             .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
@@ -598,7 +598,7 @@ private fun FileRefState(
                 )
             }
             IconButton(onClick = { actions.pause(fileIdHex) }) {
-                // TASK-719 (design audit №33): a pause is drawn as a pause, not a cross.
+                // TASK-719 (design audit #33): a pause is drawn as a pause, not a cross.
                 Icon(MinIcons.Pause, stringResource(R.string.file_pause), tint = secondary)
             }
         }

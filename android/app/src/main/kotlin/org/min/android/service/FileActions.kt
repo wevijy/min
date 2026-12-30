@@ -408,7 +408,7 @@ internal fun clearedState(s: NodeUiState, freed: FilesTally?): NodeUiState =
 
 /**
  * A short notice; chat screens show no `NodeUiState.error`. TASK-719 (design
- * audit №7): a Min snackbar ([org.min.android.ui.components.MinNotices]),
+ * audit #7): a Min snackbar ([org.min.android.ui.components.MinNotices]),
  * not a system toast; any thread.
  */
 internal fun MinApp.notice(@androidx.annotation.StringRes text: Int) {

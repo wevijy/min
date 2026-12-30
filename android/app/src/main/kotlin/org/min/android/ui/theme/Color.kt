@@ -3,8 +3,7 @@ package org.min.android.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Palette A from Min.html MIN_PALETTES.A — exact hex values, do not change without
-// syncing with the design source.
+// Palette A: exact hex values of the design, do not change one alone.
 //
 // UI-TELEGRAM-POLISH-V1 (decision 2026-09-15, full visual match):
 // the dark palette was recolored to the tokens of the web prototype of the design

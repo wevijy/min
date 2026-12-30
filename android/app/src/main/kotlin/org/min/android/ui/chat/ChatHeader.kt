@@ -158,7 +158,7 @@ internal fun ChatHeader(
                     )
                 }
                 if (verified) {
-                    // TASK-719 (design audit №33, decided 2026-12-13): "verified" is the
+                    // TASK-719 (design audit #33, decided 2026-12-13): "verified" is the
                     // shield; the double tick means "read" only.
                     Icon(
                         MinIcons.Shield,

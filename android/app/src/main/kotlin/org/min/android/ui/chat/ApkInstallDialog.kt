@@ -100,7 +100,7 @@ fun ApkInstallDialog(install: ApkInstall) {
             install.confirmLaunched()
         }
         ApkInstallState.Installed -> LaunchedEffect(s) {
-            // TASK-719 (design audit №7): a Min snackbar, not a system toast.
+            // TASK-719 (design audit #7): a Min snackbar, not a system toast.
             MinNotices.say(resources.getString(R.string.apk_installed))
             install.dismiss()
         }

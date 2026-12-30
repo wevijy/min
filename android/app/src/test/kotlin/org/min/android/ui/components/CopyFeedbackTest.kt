@@ -40,7 +40,7 @@ import org.robolectric.shadows.ShadowToast
 import java.time.Duration
 
 /**
- * TASK-391, TASK-719 (design audit №7, decision 2026-12-13): a copy
+ * TASK-391, TASK-719 (design audit #7, decision 2026-12-13): a copy
  * of the phrase or of the intro link is confirmed by the one Min snackbar
  * ([MinNotices]) — not on the button, not by a system toast. The button
  * keeps its label. TASK-724: the snackbar is said only before Android 13

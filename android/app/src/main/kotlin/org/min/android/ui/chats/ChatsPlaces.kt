@@ -5,8 +5,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 
 /**
- * TASK-676: the screens of the agreed design page
- * (`target/design-review/chats-v1`), by section, and the files that draw them.
+ * TASK-676: the screens of Chats and Contacts after the redesign, by
+ * section, and the files that draw them.
  */
 enum class ChatsPage(val screens: List<String>) {
     /** §1.1–1.3, 1.6, 1.7 — the chat list, its search, its folders and rows. */

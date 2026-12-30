@@ -27,7 +27,7 @@ import org.min.android.ui.theme.rememberMinHaptics
 /**
  * TASK-391: the confirmation of a copy.
  *
- * TASK-719 (design audit №7, decision 2026-12-13): "Copied" is said
+ * TASK-719 (design audit #7, decision 2026-12-13): "Copied" is said
  * by the Min snackbar — not on the button, not by a toast. The button keeps
  * its label. TASK-724: only before Android 13; from 13 the system's
  * clipboard preview confirms the copy ([MinNotices.copied]).

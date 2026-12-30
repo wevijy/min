@@ -92,12 +92,12 @@ private fun AddressRow(label: String, hex: String) {
             Text(
                 addressLines(hex),
                 color = MaterialTheme.colorScheme.onSurface,
-                // TASK-719 (design audit №50): tabular figures, not monospace.
+                // TASK-719 (design audit #50): tabular figures, not monospace.
                 style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = TabularFigures),
                 modifier = Modifier.padding(top = MinSpacing.s4),
             )
         }
-        // TASK-719 (design audit №7): "Copied" is the snackbar's; the icon stays.
+        // TASK-719 (design audit #7): "Copied" is the snackbar's; the icon stays.
         Icon(
             MinIcons.Copy,
             contentDescription = null,

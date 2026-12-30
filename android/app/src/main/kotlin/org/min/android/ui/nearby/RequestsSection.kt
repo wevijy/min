@@ -53,11 +53,11 @@ import org.min.android.ui.theme.minColors
  * wrote. Accept makes it a contact and its chat joins Chats; Decline erases
  * it silently; Block blocks it. Nothing when there are no requests.
  *
- * TASK-676 (design page `chats-v1` §2.1, П11): one card; one line of
+ * TASK-676: one card; one line of
  * explanation with the full text behind (i); "Accept" is the main button,
  * "Decline" a text button and "Block" a quiet one at the end.
  *
- * TASK-719 (design audit №1): neither erases at one touch. "Decline" hides
+ * TASK-719 (design audit #1): neither erases at one touch. "Decline" hides
  * the request at once and offers Undo in [undoHost]; [onDecline] runs only
  * when the offer goes unused. "Block" asks first, as the chat list does.
  */

@@ -72,12 +72,12 @@ pub const LINK_ID_LEN: usize = 16;
 const LR_HEADER_LEN: usize = crate::mtu::HEADER_MINSIZE_SINGLE; // 27
 const LR_PAYLOAD_MIN: usize = ECPUB_LEN * 2; // 64
 const LR_PAYLOAD_MAX: usize = ECPUB_LEN * 2 + SIGNALLING_LEN; // 67
-/// A-S1-persist-startup-wiring S2 + RESTORE-MARKER-UNLINKABLE (wave 4, arm
-/// N): the size of the restore marker in the LR payload = 8B epoch (u64 BE) + 16B salt +
+/// A-S1-persist-startup-wiring S2 + RESTORE-MARKER-UNLINKABLE:
+/// the size of the restore marker in the LR payload = 8B epoch (u64 BE) + 16B salt +
 /// 16B blinded fingerprint = 40B. Before the fix the marker carried a bare 16B
 /// `fingerprint` (mirror of `min_ratchet::StateFingerprint`), unchanged between
 /// reconnects of one pair — a passive observer correlated sessions by
-/// it (wave-3 measurement). `salt` is fresh on each attempt ⇒ `blinded =
+/// it (measured). `salt` is fresh on each attempt ⇒ `blinded =
 /// SHA-256(fingerprint‖salt)[:16]` changes on every reconnect.
 pub const RESTORE_MARKER_LEN: usize = 8 + 16 + 16; // 40
 /// LR payload without signalling + with the restore marker.
@@ -124,7 +124,7 @@ pub fn parse_signalling(bytes: [u8; SIGNALLING_LEN]) -> (u32, u8) {
 /// will reject the LR because of `BadPayloadLen` (104/107 are not in its table). This is
 /// the expected fallback behaviour.
 ///
-/// ## RESTORE-MARKER-UNLINKABLE (wave 4, arm N)
+/// ## RESTORE-MARKER-UNLINKABLE
 ///
 /// Before this fix the marker carried a bare `fingerprint` — 16 bytes, unchanged on
 /// each reconnect of the same pair at the same MLS epoch.
@@ -132,7 +132,7 @@ pub fn parse_signalling(bytes: [u8; SIGNALLING_LEN]) -> (u32, u8) {
 /// from offset zero), and the initiator generates a fresh ephemeral identity each time
 /// (`link/initiator.rs`) — that is, EVERYTHING in the LR is not linkable between
 /// reconnects, EXCEPT these 16 bytes. A passive observer on any hop correlated reconnects
-/// of one pair by the unchanged value (wave-3 measurement: `LR len=118 marker_at=Some(94)
+/// of one pair by the unchanged value (measured: `LR len=118 marker_at=Some(94)
 /// needle_len=24`: of 118 bytes, between reconnects 64 change (both pubkeys); the marker does not.
 ///
 /// The cure: `salt` — 16 fresh bytes on EACH attempt, `blinded =

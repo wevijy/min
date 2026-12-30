@@ -21,7 +21,7 @@ import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 
 /**
- * TASK-719 (design audit №15, №16): the one field for a password or a PIN.
+ * TASK-719 (design audit #15, #16): the one field for a password or a PIN.
  * Full width, as the dialog's buttons under it. A PIN ([digits]) gets the
  * digit keyboard; a password gets an eye that shows what was typed — a
  * 12–20 character password typed blind twice could not be checked.
