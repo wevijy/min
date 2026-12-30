@@ -43,14 +43,16 @@ blocking it would cut everyone off at once. So nodes are added by people:
 
 1. **Someone you know has a node.** Ask for its link or QR code. In Min:
    Settings → Network → Add node, then paste the link or scan the code.
-2. **You have a server.** In Min: Settings → Network → Put on my own server. Min
-   logs in over SSH and installs the node itself. This is new: if something goes
-   wrong, write to GitHub Issues. To install by hand, see `deploy/README.md`.
+2. **You have a server.** In Min: Settings → Network → Add node → Put on my own
+   server. Min logs in over SSH and installs the node itself. This works from the
+   first published build of the node on; until then the screen says there is
+   nothing to install yet. It is new: if something goes wrong, write to GitHub
+   Issues. To install by hand, see `deploy/README.md`.
 3. **Share it.** Open the node's page in Min and send its link to the people you
    write to.
 
 **You and the other person need the same node.** Nodes do not connect to each
-other, so two people on different nodes do not meet.
+other by themselves, so two people on different nodes do not meet.
 
 A node cannot read messages. It does see the IP address and the time of every
 phone that connects to it, so take nodes from people you trust.
