@@ -159,7 +159,6 @@ cargo run -p min-cli -- run --identity alice --auto    # автовыбор ло
 | Как работает Min, простыми словами | `docs/how-min-works-simple.ru.md` |
 | Как устроен Min: слои, wire, путь сообщения (англ.) | `docs/how-min-works.md` |
 | Спецификации протокола (англ.) | `docs/spec/` |
-| Надёжность по каждому типу пакета | `docs/packet-reliability-matrix.md` |
 | Модель угроз и слои защиты | `docs/threat-model-and-defense-layers.md` |
 | Полевые баги | `docs/known-issues.md` |
 

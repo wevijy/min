@@ -255,8 +255,8 @@ consequences, which we accept and name out loud:
    both. What goes over the link is Min's packets: Min encrypts what is
    inside them itself, while their headers are open to a receiver nearby.
    Before any of them passes, both sides prove possession of a key pair in one
-   exchange (`SEC-BLE-SYMMETRIC-AUTH`). The pair is a **one-time** one made for
-   this connection (`BLE-ANON-LINK`, `crates/min-transport/src/ble/auth.rs`),
+   exchange. The pair is a **one-time** one made for
+   this connection (`crates/min-transport/src/ble/auth.rs`),
    so the proof says "the same party on both ends of this link", not "this
    person". The identity characteristic, readable by anyone who connects, holds
    a label made for this connection, not an address. Contacts recognise each
@@ -292,7 +292,7 @@ stale with those same dates.
 
 Long-range connectivity is built on the scheme "each circle has its own node":
 a person receives the node address as a link and adds it by hand (there is no
-other way to find a node yet — `NET-RENDEZVOUS`, `ROADMAP.md`). From this
+other way to find a node yet, see `ROADMAP.md`). From this
 follows a strength of the model: **a set of addresses that can be blocked all
 at once does not exist** — we have no shared pool of public relays whose list is
 obtained with one request, by construction.
@@ -313,13 +313,14 @@ Two external facts set the design boundaries here:
 - **Residual censorship.** A blocked 4-tuple stays blocked for
   **420 s, and every following packet extends the timer**
   ([FOCI 2026](https://www.petsymposium.org/foci/2026/foci-2026-0010.pdf),
-  measurements March–April 2026). For a messenger with automatic reconnection
-  this is **worse than an honest drop**: the client, by its own attempts, keeps
-  its own block open, and "retry more often since it is not answering" is exactly
-  the wrong reaction. **Min does not hold to this yet:** the pause between its
-  attempts grows from half a second to 30 s and no further, and at most three
-  connections a minute go to one node
-  (`crates/min-transport/src/tcp_client.rs`, `tcp_client/connect_budget.rs`).
+  measurements March–April 2026). A messenger with automatic
+  reconnection can hold its own block open, and "retry more often since it is not
+  answering" is then the wrong reaction. Min's pause between attempts grows from
+  half a second to 30 s and no further, and at most three connections a minute go
+  to one node (`crates/min-transport/src/tcp_client.rs`,
+  `tcp_client/connect_budget.rs`). Every attempt comes from a new local port, that
+  is, from another 4-tuple; whether such attempts extend the block **has not been
+  measured**.
 
 The same measurement says that TSPU parses QUIC Initial and extracts the SNI
 from it: QUICv1 is censored, QUICv2 passes. QUIC as a class is not blocked.
@@ -451,24 +452,23 @@ cryptographic review has not been done. The binding list of open weaknesses is
 hybrid by design (X25519 ∧ ML-KEM-1024, Ed25519 ∧ ML-DSA-65), so this adversary
 should gain nothing from breaking the classical half alone. The audit found one
 carrier where it still did: a plain LXMF Resource over a Link that was not
-upgraded was accepted on Ed25519 alone. Since
-`LINK-RESOURCE-LXMF-ON-CLASSIC-LINK` the receiver drops it. Announces signed
+upgraded was accepted on Ed25519 alone. Now
+the receiver drops it. Announces signed
 only with Ed25519 stay a deliberate, documented limit.
 
 **The holder of a disk image or an old copy of the device's storage.** This is
 the adversary that at-rest sealing exists for: root, a forensic extraction, a
 filesystem snapshot, a backup. The audit found two gaps. The recovery blob
-sat in preferences unsealed (`RECOVERY-BLOB-UNSEALED-IN-PREFS`) — **closed**:
+sat in preferences unsealed — **closed**:
 it is in the sealed set (`MinApp.kt`, `SEALED_PREF_KEYS`). The
 pair registry has no rollback anchor, so an old copy brings erased pair seeds
-back (`PAIR-SIDECAR-NO-ROLLBACK-ANCHOR`) — narrowed on Android, where the
+back — narrowed on Android, where the
 registry is dropped together with a rolled-back database; **the remainder is
 open** and described in `SECURITY.md`.
 
 **A storage node that keeps what it carried.** A propagation node is trusted
 to deliver, not to forget. One that keeps envelope bytes can replay them after
-the message expired or the contact was forgotten, and the message came back
-(`OFFLINE-ENVELOPE-REPLAY-RESURRECTS`) — **closed**: an opened envelope is
+the message expired or the contact was forgotten, and the message came back — **closed**: an opened envelope is
 remembered for 60 days (`open_offline_envelope_once`,
 `crates/min-node/src/node/recv_resource.rs`).
 

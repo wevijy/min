@@ -4,9 +4,8 @@ All notable changes to Min are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-**There has been no release yet.** The first one is the beta 0.1.0, cut when the
-v0.1 milestone in `ROADMAP.md` is met — bench acceptance on two devices, not an
-empty backlog.
+**There has been no release yet.** The first one is the beta 0.1.0, cut once
+the list of checks on two real phones is passed, not when nothing is left to do.
 
 A release is a tag `vX.Y.Z`; the APK and the node program are built from that
 commit. While the first number is 0:
@@ -308,7 +307,7 @@ Internal builds from 2026-12-14 on; changes since 0.0.19 (2026-10-26).
   while both are reachable. Groups and channels are hidden until they move
   to per-pair addresses.
 - Group traffic is distinguishable from one-to-one traffic by the frame class
-  in byte `[0]`, not by length (`GROUP-META-SIZE-CLASS-VISIBLE`).
+  in byte `[0]`, not by length.
 
 ## 0.0.19 and earlier — up to 2026-10-26
 

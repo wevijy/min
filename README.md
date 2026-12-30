@@ -160,7 +160,6 @@ cargo run -p min-cli -- run --identity alice --auto    # auto-detect a local int
 | How Min works, in plain language | `docs/how-min-works-simple.md` |
 | How Min works: layers, wire, the path of a message | `docs/how-min-works.md` |
 | Protocol specifications | `docs/spec/` |
-| Reliability per packet type | `docs/packet-reliability-matrix.md` |
 | Threat model and defense layers | `docs/threat-model-and-defense-layers.md` |
 | Known field bugs | `docs/known-issues.md` |
 

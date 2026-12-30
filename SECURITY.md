@@ -52,7 +52,6 @@ improving on the analysis is:
   slicing pays a per-message overhead on every fragment and Resource pays it
   once. The limitation stands for v1, but not for the reason once given here:
   the cost argument has been withdrawn, and the decision is open to revisit.
-  Tracked as `GROUP-META-SIZE-CLASS-VISIBLE`.
 - **Link handshakes are classical unless upgraded.** Every Link starts with the
   classical handshake (X25519, a proof signed with Ed25519). These Links are
   then upgraded in place before they carry anything: a node's Links to its
@@ -94,7 +93,7 @@ improving on the analysis is:
   (`docs/spec/identity.md` §8.2). Its key needs a pair secret that went to
   the recipient once inside a store-and-forward envelope, under X25519 ∧
   ML-KEM-1024. Group metadata too large for one packet rides a Resource only
-  over an upgraded Link (`GROUP-META-RESOURCE-CLASSIC-LINK`), otherwise it is
+  over an upgraded Link, otherwise it is
   cut into pair-enveloped fragments. A storage node delivers over an
   upgraded Link, and the local send queue (`spool`) is sealed to the node's
   own hybrid prekey. The X25519-only identity envelope is no longer built or
@@ -119,11 +118,10 @@ improving on the analysis is:
   hybrid pair envelope or an upgraded Link, and a peer's keys come in a
   bundle signed with Ed25519 and ML-DSA-65. A plain LXMF Resource, signed
   with Ed25519 alone, is taken only over an upgraded Link; over one that was
-  not upgraded the receiver drops it (`LINK-RESOURCE-LXMF-ON-CLASSIC-LINK`).
+  not upgraded the receiver drops it.
   Any relay on the path can drop and observe the same way. A one-to-one message without a proof of
-  delivery is retried, through a propagation node among other paths.
-  Tracked as
-  `SLIM-ANNOUNCE-PQ-SIGNATURE`; refused for now on size.
+  delivery is retried, through a propagation node among other paths. A
+  post-quantum signature on the announce itself is refused for now on size.
 - **The message database is encrypted only when a device key exists.** On
   Android the whole `messages.db` is encrypted with SQLCipher under a key
   derived from the device key that the Android Keystore protects. A store
@@ -145,30 +143,25 @@ improving on the analysis is:
   starts, or by an attacker who also rolls back the Keystore's own storage;
   group states are counted but not healed; and the CLI, desktop and storage
   nodes have no anchor at all — a filesystem snapshot, a backup or a
-  hosting provider can roll their whole store back unnoticed. Analysed as
-  `AT-REST-ROLLBACK`. The pair registry, kept in a sidecar file next to the
+  hosting provider can roll their whole store back unnoticed. The pair registry, kept in a sidecar file next to the
   database, carries no generation of its own: on Android it is dropped
   together with the one-to-one states when the database is caught rolled
   back, and its senders recover by a resend. The device's own prekeys lie in
   another sidecar, which that reset does not touch. An old genuine sidecar put back
   while the database stays current still brings back pair seeds that were
   already erased, undoing the forward secrecy of pairs; elsewhere the
-  sidecar shares the database's lack of an anchor
-  (`PAIR-SIDECAR-NO-ROLLBACK-ANCHOR`).
+  sidecar shares the database's lack of an anchor.
 - **A storage node learns less about the recipient, not nothing.** The app and the command-line client no longer send the
   announce with the permanent address and the display name unasked, and no
   longer answer on that address: a path request, a Link request and a
-  single packet sent there get nothing back
-  (`UNLINK-4-NO-PERSONAL-ANNOUNCE`). A sensor near a doorway that only
+  single packet sent there get nothing back. A sensor near a doorway that only
   listens does not recognise a person by it, and a former contact who
   holds the address cannot knock on it to learn that the person is near.
   Mail between contacts made through a card lies on a storage node under
   a per-pair mailbox address that changes daily, and the phone collects it
-  over a Link raised under a throwaway identity
-  (`UNLINK-6-MAILBOX-TAGS-ON-STORAGE-NODE`): the node sees neither the
+  over a Link raised under a throwaway identity: the node sees neither the
   recipient's address nor its keys. The envelope leaves the node only when
-  its recipient shows a key derived from the envelope's own secret
-  (`MAILBOX-DELETE-NEEDS-THE-RECIPIENT`): anyone else who names the
+  its recipient shows a key derived from the envelope's own secret: anyone else who names the
   mailbox (while the pair is still on its card's secret, every holder of
   the card) can download the envelope, but can neither open it nor have it
   erased. What stays: the node sees which
@@ -179,10 +172,9 @@ improving on the analysis is:
   of a stamp (`upload_auth = identify`, the only way onto a node that
   admits listed uploaders alone) still proves its identity to the node,
   while one that pays with a stamp (the default) uploads under a throwaway
-  identity, and a node's refusal does not make it name itself
-  (`UNLINK-6B-STORAGE-NODE-REMAINDERS`); over a direct TCP connection the
+  identity, and a node's refusal does not make it name itself; over a direct TCP connection the
   node sees the connection's address. A file left on a storage node names
-  nobody either (`PN-FILE-NAMES-BOTH-CORRESPONDENTS`): it is uploaded and
+  nobody either: it is uploaded and
   downloaded over Links raised under throwaway identities, its place is paid
   for with a stamp, and the node hands it to whoever shows a key made
   for this one upload, which travels sealed in the message. The node
@@ -196,15 +188,15 @@ improving on the analysis is:
   address (a server, a node run from the library defaults) still collects
   by name. A contact who holds only the bare address shares no meeting
   secret, so it files no mail on a storage node at all: the message waits
-  for a direct path (`UNLINK-6B-STORAGE-NODE-REMAINDERS`), and no setting
-  files it under the permanent address (`DROP-FILE-WITHOUT-MAILBOX-LEVER`). Mail filed under
+  for a direct path, and no setting
+  files it under the permanent address. Mail filed under
   the permanent address by an older client or another implementation is
   accepted by the node but is not collected by the app, which no longer
   asks for it. A contact of a pair can tell that
   the person is in reach on the pair's addresses until the contact is
   deleted. A listening server node and a storage node announce themselves
   and answer as before. Contacts next to each other learn it from
-  per-connection tags (`UNLINK-5-CONTACTS-SCREEN-AND-NEARBY-MARK`): a
+  per-connection tags: a
   stranger sees a fixed-size set of random-looking tags, new on each
   connection. Recognition needs the pair's secret on both sides, so a
   contact deleted or blocked on either side stops it both ways. A pair still on the secret of the
@@ -217,8 +209,7 @@ improving on the analysis is:
   near. An honest relay marks the answer it passes on, and a marked one raises no session; a
   neighbour that strips the mark can still have the first session with a distant card owner come
   up before the first message. Someone who took the card is a request until
-  the owner accepts it: no chat in the list, no notification, no read mark
-  (`MESSAGE-REQUESTS-FOR-STRANGERS`). This change has had no full review pass;
+  the owner accepts it: no chat in the list, no notification, no read mark. This change has had no full review pass;
   it was compared point by point with the published protocol specifications
   of Briar.
 - **The holder of a public link sees whether you are online** and can write to
@@ -228,20 +219,20 @@ improving on the analysis is:
   pair's addresses come from is kept unchanged for as long as the contact
   exists. Whoever takes it from an unlocked phone or an opened backup can work
   out every past meeting and mailbox address of that pair and recognise the
-  two in recorded traffic. It does not open the messages. Tracked as
-  `PAIR-SECRET-NEVER-MOVES-ON`.
+  two in recorded traffic. It does not open the messages.
 - **Being near still tells something.** Bluetooth advertising carries Min's
-  constant service UUID, so any scanner can tell that a phone runs Min
-  (`BLE-ADVERT-SERVICE-UUID-REVEALS-MIN`). The app has no switch for this:
+  constant service UUID, so any scanner can tell that a phone runs Min. The app has no switch for this:
   with Bluetooth off in the phone's settings the signal stops, but Min then
   shows only a request to turn it back on. The phone's Bluetooth address
   changes: in a 35-minute measurement of two phones none was held longer than
-  11 minutes (`BLE-ADVERT-ADDRESS-ROTATION-ON-PHONE`). But whoever stays in
+  11 minutes. But whoever stays in
   range can join the old address to the new one by the continuity of the
   signal, and a transmitter's radio fingerprint is out of an app's reach. A
   relay close to a pair that writes without a pause across the change of the
-  hour can join its two addresses by timing
-  (`UNLINK-PERIOD-BOUNDARY-TIMING-LINKAGE-SCENE`).
+  hour can join its two addresses by timing. The packet header, in the clear, also
+  counts the hops made so far. Whoever hears your phone directly, or runs the node it
+  connects to, sees a zero there and knows that the packet started on your phone and
+  was not passed on by it.
 - **Key material crossing the Kotlin/Rust FFI boundary as a `String` cannot be
   zeroed.** Several FFI entry points take or return sensitive material as
   `String` — the recovery mnemonic, wrap/unwrap passphrases, backup export and
@@ -253,7 +244,6 @@ improving on the analysis is:
   material in `Zeroizing`. This is a JVM platform property, not an
   implementation gap — closing it would mean rewriting these FFI signatures to
   carry `ByteArray` end to end, a protocol-level change, not a Kotlin-side fix.
-  Tracked as `KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE`.
 - **A network passphrase can be guessed offline from recorded frames.** The
   interface access code (IFAC) key comes from the network name and passphrase
   through hashing and one HKDF, with no slow key stretching

@@ -360,16 +360,16 @@ and posts.
 `RNS.Channel` and `RNS.Buffer`: sequenced envelopes on Link context
 `CHANNEL_CONTEXT` (0x0E), with stream ids up to `STREAM_ID_MAX` (0x3FFF).
 The crate is complete and tested. `min-node` carries it on a Link
-(`min_node::link::channel`, TASK-682): incoming Channel frames and proofs are
+(`min_node::link::channel`): incoming Channel frames and proofs are
 handled and retries ride the Link watchdog (`channel_tick`), but no feature
 opens a Channel or sends on one yet (see Known limitations). The product feature called
 "channels" (section 3.11) is a different thing and does not use this crate.
 
 As in Reticulum, an exhausted retry tears the Link down: `TeardownLink` is
-the core's default (TASK-722), and `FailMessageKeepLink` (fail only that
+the core's default, and `FailMessageKeepLink` (fail only that
 envelope, keep the Link) is an opt-in that fits only a receiver able to skip
 a sequence, since failing one frame of an ordered Channel leaves the
-receiver waiting for it forever (TASK-682). Every frame in flight fails by
+receiver waiting for it forever. Every frame in flight fails by
 its id, and a new Link starts over. A Channel proof means "the peer's
 Channel took the frame", not "the application has it"; delivery is
 confirmed end to end by the Channel's consumer (`min_node::link::channel`).
@@ -625,7 +625,7 @@ only for a file in a message it sent to that address and has not deleted
 
 **A file can wait on a propagation node** (`min_node::file_put`,
 `pn_files`). The sender uploads the sealed file on the path `min:file-put`;
-the node never has the key. It is told no address either (TASK-935): both
+the node never has the key. It is told no address either: both
 Links are raised under throwaway identities, and two keys stand for the
 correspondents. The recipient shows a pull key that came in the message
 beside the node's address, and the node checks it against the commitment the
@@ -834,7 +834,7 @@ every carrier (`bind_verified_intro_card`). The carriers
 - in the CLI, `card-show` and `card-add`.
 
 Since card format 3 a card also carries a 32-byte secret of the first
-contact (TASK-595). The importer makes it the pair's secret, and the two
+contact. The importer makes it the pair's secret, and the two
 sides look for each other on addresses derived from it
 (`min_crypto::rendezvous`), which change hourly
 (`RENDEZVOUS_PERIOD_SECS`), instead of on the permanent
@@ -922,7 +922,7 @@ Measure on the side where the mechanism lives.
   command-line client do not announce the permanent address and the
   display name unasked, and do not answer there either: a path request, a
   Link request and a single packet to the permanent address get nothing
-  back (TASK-592). A sensor in radio range that only listens does not
+  back. A sensor in radio range that only listens does not
   learn who passes, and someone who holds the address cannot knock to
   check that the person is within reach. A listening server node and a
   storage node announce themselves and answer as before. Contacts made
@@ -937,7 +937,7 @@ Measure on the side where the mechanism lives.
   On each direct Wi-Fi or Bluetooth connection both ends draw a random
   number and then send a fixed set of 258 four-byte tags in three packets:
   one HKDF tag per pair secret held, keyed by both numbers, the rest random
-  (TASK-593, `node/nearby.rs`). A contact recomputes its pair's tag and
+  (`node/nearby.rs`). A contact recomputes its pair's tag and
   finds it; anyone else sees a set of the same size and random content on
   every connection. The packets go to that neighbour only. The app lists the
   contacts found so and shows the other neighbours as a count; a stranger's
@@ -946,7 +946,7 @@ Measure on the side where the mechanism lives.
   secret not replaced yet) marks none of them.
 - **Contacts whose clocks differ still meet.** A pair's address is a function
   of the hour, by the clock of the one who listens on it, so a contact is
-  sought by its own clock (TASK-871). It tells that clock where it is proved:
+  sought by its own clock. It tells that clock where it is proved:
   in a fourth packet of the exchange above, sealed for the pair and random
   for a stranger, and on the pair's Link. A phone whose own clock was set
   goes on answering by its former ones. A card's secret also has one address
@@ -955,14 +955,14 @@ Measure on the side where the mechanism lives.
   same card. No message, key or lifetime is judged by a contact's clock.
 - **A storage node is not told whose mail it holds.** Mail of a pair made
   through a card is filed under a per-pair mailbox address that changes
-  daily (TASK-594). The node lists the first 8 bytes of the mailbox
+  daily. The node lists the first 8 bytes of the mailbox
   addresses of what arrived after the visitor's mark; the visitor picks its
   own and names each whole address to take the envelope. A node silent on
   its permanent address raises this Link under a throwaway identity and
   asks for mailboxes only. An upload that pays with a stamp, the default,
-  goes under a throwaway identity too (TASK-617); one that pays with a name
+  goes under a throwaway identity too; one that pays with a name
   shows it. The node still learns which envelopes one visitor took. A file
-  left there names nobody either (TASK-935, §3); the node sees its size, the
+  left there names nobody either (§3); the node sees its size, the
   times and the connections it came and went by. Mail is pulled when a
   neighbour connects, not pushed on the recipient's announce; a node that
   announces itself is still pushed mail filed under its address.
