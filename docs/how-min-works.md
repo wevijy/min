@@ -893,10 +893,10 @@ Measure on the side where the mechanism lives.
 ## 7. Known limitations
 
 - **PQ Link request not wired.** Links open with a classical LR/LP and are
-  then made post-quantum by LINK-PQ-UPGRADE. A variant with a post-quantum LR
-  from the first packet exists (`min_node::pq_link`) and is tested, but only
-  a test sends `InitiatePqLink`. See
-  [memo-pq-link-unwired.md](memo-pq-link-unwired.md).
+  then made post-quantum by LINK-PQ-UPGRADE. Code for a variant with a
+  post-quantum LR from the first packet still exists (`min_node::pq_link`),
+  but only a test sends `InitiatePqLink`, and a node does not answer it. See
+  [link-pq-upgrade.md](spec/link-pq-upgrade.md) §12.
 - **Group MLS is classical in key agreement.** Group MLS uses the X25519
   ciphersuite with no PQXDH pre-shared key, so the MLS epoch key itself has
   no post-quantum half. The per-recipient envelope around it is hybrid:

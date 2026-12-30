@@ -864,7 +864,7 @@ LR addressed to the node gets no LP and costs no PQ work; it is counted as
 instead, whose work is bounded by the admission rules of §6.1, the gate of
 §7 and the budgets of §8.4. The code of the old handshake still exists; its
 LinkProof signature is format 9 in §4.5. Its fragments are point-to-point and
-are not relayed (see [../memo-pq-link-unwired.md](../memo-pq-link-unwired.md)).
+are not relayed.
 
 ## 13. Security properties
 

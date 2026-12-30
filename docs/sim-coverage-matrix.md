@@ -288,7 +288,7 @@ different packets.
 otherwise**.
 
 `KEEPALIVE = 360 s`, teardown comes after `STALE_TIME + STALE_GRACE = 725 s`
-(`link_state.rs:30-42`). The longest scene **with links** is 300 s
+(`link/state.rs:33-50`). The longest scene **with links** is 300 s
 (`ble_crowd`, `ble_crowd_pernode`, `ble_sparse`, `churn_direct`). The only
 900-second scene (`announce_storm_lora`) does not bring up links at all.
 

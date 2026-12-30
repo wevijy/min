@@ -513,11 +513,11 @@ against about `2^c` attempts for the sender.
 | PN-to-PN timing is not a fixed beacon. | The tick is jittered ±40 % from an unseeded generator. |
 | Stamp checks cannot be used to burn node CPU without limit. | They are bounded by a global work budget and ordered after the cheap checks. |
 
-Measured effect of `/offer` in the simulator, for a full mesh of `k` PNs:
-without an offer phase each envelope costs `(k−1)²` bodies; with it, `k−1`,
-and duplicate ingests drop to zero. See
-[measure_prop_peer_push_cost_2026-09-21.txt](../measure_prop_peer_push_cost_2026-09-21.txt)
-and [measure_prop_offer_wire_2026-09-21.txt](../measure_prop_offer_wire_2026-09-21.txt).
+Measured effect of `/offer` in the simulator, for a full mesh of `k` PNs
+(scenes `prop_peer_mesh_k3`, `_k4` and `_k5` in `crates/min-sim/scenarios/`,
+30 seeds each, 2026-09-21): without an offer phase each envelope costs
+`(k−1)²` bodies, that is 4, 9 and 16; with it, `k−1`, that is 2, 3 and 4, and
+duplicate ingests drop to zero.
 
 ## 9. Limits and constants
 
