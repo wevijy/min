@@ -14,11 +14,13 @@ TREE="$(git rev-parse --show-toplevel)" || exit 0
 # published one is made from it separately and has no such rule anywhere.
 while read -r _ local_sha _ _; do
   case "$local_sha" in *[!0]*) ;; *) continue ;; esac   # all zeros: a deletion
-  marked="$(git log -n 1 --format=%h -S'export-ignore' "$local_sha" -- .gitattributes)" || exit 1
-  if [ -n "$marked" ]; then
-    echo "pre-push: REFUSED: this history holds unpublished files (see $marked)" >&2
-    exit 1
-  fi
+  touched="$(git rev-list --full-history "$local_sha" -- .gitattributes)" || exit 1
+  for commit in $touched; do
+    if git grep -q export-ignore "$commit" -- .gitattributes; then
+      echo "pre-push: REFUSED: this history holds unpublished files (see $commit)" >&2
+      exit 1
+    fi
+  done
 done
 "$TREE/scripts/gate.sh" rust || exit $?
 exec "$TREE/scripts/gate.sh" supply

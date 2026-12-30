@@ -61,19 +61,29 @@ class PrePush(unittest.TestCase):
         self.assertNotIn("GATE", result.stdout)
 
     def test_a_tree_with_unpublished_files_is_refused(self) -> None:
-        (self.tree / ".gitattributes").write_text("/notes.md export-ignore\n")
+        (self.tree / ".gitattributes").write_text("/notes.txt export-ignore\n")
         self.assert_refused(self.push(self.commit("notes")))
 
     def test_rules_removed_later_are_still_in_the_history(self) -> None:
         rules = self.tree / ".gitattributes"
-        rules.write_text("/notes.md export-ignore\n")
+        rules.write_text("/notes.txt export-ignore\n")
         self.commit("notes")
         rules.unlink()
         self.assert_refused(self.push(self.commit("no rules")))
 
+    def test_rules_dropped_by_a_merge_are_still_in_the_history(self) -> None:
+        self.git("checkout", "-q", "-b", "side")
+        (self.tree / ".gitattributes").write_text("/notes.txt export-ignore\n")
+        self.commit("notes")
+        self.git("checkout", "-q", "main")
+        self.commit("meanwhile")
+        self.git("merge", "-q", "-s", "ours", "-m", "merge", "side")
+        self.assertFalse((self.tree / ".gitattributes").exists())
+        self.assert_refused(self.push(self.git("rev-parse", "HEAD")))
+
     def test_every_pushed_ref_is_looked_at(self) -> None:
         clean = self.git("rev-parse", "HEAD")
-        (self.tree / ".gitattributes").write_text("/notes.md export-ignore\n")
+        (self.tree / ".gitattributes").write_text("/notes.txt export-ignore\n")
         self.assert_refused(self.push(clean, self.commit("notes")))
 
     def test_a_published_history_goes_to_the_gate(self) -> None:
