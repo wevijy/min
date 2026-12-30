@@ -14,9 +14,13 @@ plugins {
 // RELEASE-APK-DEBUG-SIGNED: no file → release is signed with the debug key,
 // whose private part every Android SDK developer has. Such an APK
 // must not be handed out: anyone can build an "update" that the system would accept.
-// The key is postponed by the decision, so we do not forbid the build, but **mark the
+// Not everybody who builds has the key, so we do not forbid the build, but **mark the
 // artifact so that there is nothing to mistake it for a release one** — see the
 // `release {}` block below.
+//
+// The key is `base` of scripts/apk-keys.sh, and `apk-keys.sh sign` adds the post-quantum
+// pair after `assembleRelease`. Leave the passwords out of the file to give them in
+// APK_KEYS_PASS instead of keeping them on the disk.
 val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) FileInputStream(keystorePropsFile).use { load(it) }
@@ -176,9 +180,10 @@ android {
         create("release") {
             if (keystorePropsFile.exists()) {
                 storeFile = file(keystoreProps.getProperty("storeFile"))
-                storePassword = keystoreProps.getProperty("storePassword")
+                val asked = providers.environmentVariable("APK_KEYS_PASS").orNull
+                storePassword = keystoreProps.getProperty("storePassword") ?: asked
                 keyAlias = keystoreProps.getProperty("keyAlias")
-                keyPassword = keystoreProps.getProperty("keyPassword")
+                keyPassword = keystoreProps.getProperty("keyPassword") ?: asked
             }
         }
     }

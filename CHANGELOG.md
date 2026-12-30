@@ -43,6 +43,7 @@ says what a user or a packager would care about; the rest is in `git log`.
 
 ### Security
 
+- Releases are signed so that breaking one algorithm is not enough to forge them. A node release carries three signatures (Ed25519, RSA-4096 and the post-quantum ML-DSA-65), and the installer refuses a release that lacks one. On a server with OpenSSL older than 3.5 the first install cannot check the third and says so; updates check all three. The APK carries RSA-4096 for every phone and a pair of RSA-4096 and ML-DSA-65 that Android 17 and newer check.
 - A file left on a node no longer tells the node who sent it and to whom. The node used to learn both permanent addresses. The phone and the node both have to be updated: with an older node, a file arrives only while the sender is online.
 
 ### Fixed
