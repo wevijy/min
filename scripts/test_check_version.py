@@ -45,9 +45,13 @@ class CheckVersion(unittest.TestCase):
             "README.ru.md": README,
             "CONTRIBUTING.md": "Fast.\n",
             "CONTRIBUTING.ru.md": "Быстро.\n",
+            "ROADMAP.md": "Where.\n",
+            "ROADMAP.ru.md": "Куда.\n",
+            "site/index.html": "<p>Min</p>\n",
             "SECURITY.md": SECURITY.format(minor=minor),
             "SECURITY.ru.md": SECURITY_RU.format(minor=minor),
         }.items():
+            (self.tree / name).parent.mkdir(exist_ok=True)
             (self.tree / name).write_text(text)
 
     def edit(self, name: str, old: str, new: str) -> None:
@@ -126,6 +130,9 @@ class CheckVersion(unittest.TestCase):
         self.edit("CHANGELOG.md", "# Changelog\n", "# Changelog\n\nThere has been no\nrelease yet.\n")
         self.assert_ok()
         self.assert_red("no release yet", "--release", "--tag", "v0.1.0")
+        self.write("0.1.0")
+        self.edit("site/index.html", "Min", "Pre-release · no published builds")
+        self.assert_red("site/index.html", "--release", "--tag", "v0.1.0")
 
     def test_an_earlier_release_without_its_tag(self) -> None:
         self.write("0.2.0")

@@ -28,6 +28,9 @@ NO_RELEASE_YET = {
     "README.ru.md": "не имеет опубликованных сборок",
     "CONTRIBUTING.md": "Min is pre-release",
     "CONTRIBUTING.ru.md": "Min ещё до релиза",
+    "ROADMAP.md": "Getting ready for the first release",
+    "ROADMAP.ru.md": "Готовим первый выпуск",
+    "site/index.html": "no published builds",
 }
 
 Version = tuple[int, ...]
