@@ -68,14 +68,22 @@ improving on the analysis is:
   does not; a storage node whose address is not bound to an ML-DSA key is
   given nothing; a chat session frame on a Link that was not upgraded is
   dropped, and a stored chat session is resumed only when the upgrade proved
-  the peer it belongs to. On every other Link the Link layer is still
-  classical — among them bundle pulls: an attacker able to break X25519 and
+  the peer it belongs to. A Link between two contacts who share
+  a pair secret mixes that secret into its key together with the X25519 share,
+  before any upgrade: a pull of the other's key bundle there is not opened by
+  breaking X25519 alone. The secret comes with a contact card and is replaced
+  on the pair's first upgraded Link; until then whoever saw the card knows it.
+  On the Links that are left the Link layer rests on classical cryptography
+  alone — a bundle pull from someone met nearby without a card, and a Link to
+  a channel: an attacker able to break X25519 and
   Ed25519 can read and inject that Link's traffic. Three kinds of content do not depend on the Link layer at all:
   one-to-one message bodies,
   which travel inside PQXDH → MLS; version-3 store-and-forward envelopes,
   which are sealed to the recipient with a hybrid KEM; and single packets in
-  the pair envelope (below). Bundle pulls stay
-  classical by design decision, not as unfinished work.
+  the pair envelope (below). A bundle
+  pull without a pair secret stays classical by design decision, not as
+  unfinished work: the bundle is public keys, and what an attacker learns is
+  whose bundle was asked for.
 - **Group MLS has no post-quantum half; the envelope around it does.** MLS
   groups run the X25519 ciphersuite and, unlike one-to-one sessions, mix in
   no post-quantum pre-shared key, so the group's own keys are classical. On
@@ -94,7 +102,7 @@ improving on the analysis is:
   Replacing group MLS with per-sender keys handed out only over hybrid paths
   is decided and not built yet.
 - **Some traffic still rests on classical key agreement alone:** what the
-  Links that are not upgraded carry (above), bundle pulls among them. A
+  Links with neither an upgrade nor a pair secret carry (above). A
   recording of such a Link opens once X25519 falls ("harvest now, decrypt
   later"), unless the content brings its own hybrid layer, as the version-3
   envelope that hands a peer its first pair does.

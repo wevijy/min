@@ -17,7 +17,10 @@ It needs a Linux with systemd (Debian, Ubuntu, Fedora and the like) and root:
 
 `install.sh` is next to this file; the next section builds `min`. From the
 first release on the build is downloaded, in one line; what is downloaded runs
-only if the release signature and the checksum are right.
+only if the checksum and three signatures are right: Ed25519, RSA-4096 and the
+post-quantum ML-DSA-65. A server with OpenSSL older than 3.5 cannot check the
+third at the first installation and says so; on updates the installed program
+checks it itself.
 
 The script asks whether to keep messages for those who are offline, sets up a
 service (without root, starts by itself after a reboot), opens the port in ufw

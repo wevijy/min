@@ -2,17 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # TASK-876: a whole release in one run, as a directory to upload.
 #
-#   deploy/release.sh OUT_DIR SIGNING_KEY
+#   deploy/release.sh OUT_DIR KEYS_DIR
 #
 # Builds the node for every architecture from the last commit, on this one
 # machine, then signs the lot once: the programs, install.sh, the version, the
 # commit and the release number. Uncommitted changes stop it, and OUT_DIR must
 # be new or empty: it is filled only when everything has succeeded.
-# SIGNING_KEY is an ssh-ed25519 private key. JOBS=N limits the compile jobs.
+# KEYS_DIR comes from deploy/release-keys.sh. JOBS=N limits the compile jobs.
 set -euo pipefail
 
 [ $# -eq 2 ] || { sed -n '3,12p' "$0" >&2; exit 2; }
-OUT="$1" KEY="$2"
+OUT="$1" KEYS="$2"
 ARCHES="x86_64 aarch64"
 JOBS="${JOBS:-$(( ($(nproc) + 1) / 2 ))}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,8 +21,10 @@ die() { echo "release: $1" >&2; exit 1; }
 
 # Everything that can be refused is refused before the long build.
 ENGINE="$(command -v podman || command -v docker)" || die "podman or docker is needed"
-case "$(ssh-keygen -l -f "$KEY" 2>&1)" in *"(ED25519)") ;; *) die "$KEY is not an ssh-ed25519 key" ;; esac
-grep -q "PRIVATE KEY" "$KEY" || die "$KEY is not a private key"
+for kind in ssh-ed25519 ssh-rsa ml-dsa-65; do
+  grep -q "PRIVATE KEY" "$KEYS/$kind" || die "$KEYS/$kind is not a private key"
+done
+"$REPO/deploy/release-keys.sh" line "$KEYS" > /dev/null || die "no public halves in $KEYS"
 [ ! -e "$OUT" ] || { [ -d "$OUT" ] && [ -z "$(ls -A "$OUT")" ]; } || die "$OUT is not empty: a release takes a new directory"
 [ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ] || die "there are uncommitted changes: commit them first"
 COMMIT="$(git -C "$REPO" rev-parse HEAD)"
@@ -56,8 +58,7 @@ cd "$WORK/rel"
   echo "release $(date -u +%Y%m%d%H%M%S)"; echo "version $VERSION"; echo "commit $COMMIT"
   sha256sum install.sh min-linux-*
 } > SHA256SUMS
-# The namespace is `SIGN_NAMESPACE` of install.sh.
-ssh-keygen -Y sign -f "$KEY" -n min-node SHA256SUMS
+"$REPO/deploy/release-keys.sh" sign "$KEYS" SHA256SUMS
 cd - > /dev/null
 mkdir -p "$OUT"
 cp "$WORK/rel"/* "$OUT/"

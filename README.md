@@ -93,7 +93,9 @@ chat sessions, file downloads and file uploads to a storage node, uploads to
 and mail fetches from a storage node, its deliveries,
 and sync between storage nodes are upgraded in place to the hybrid before they
 carry anything; if the upgrade fails, nothing goes over the classical Link.
-Other Links, bundle pulls among them, stay classical by design. Single
+Links between contacts mix the pair's own secret into their key as well; only
+a fetch of public keys from someone met nearby without a card, and a Link to a
+channel, stay classical. Single
 packets that go without a Link — group messages, commits and Welcomes,
 channel posts, edits and deletions — travel in a one-packet pair envelope
 whose secret reached the recipient once under X25519 ∧ ML-KEM-1024. Group

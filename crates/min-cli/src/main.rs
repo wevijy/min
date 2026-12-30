@@ -11,6 +11,8 @@
 //! - `send` — one-shot sending of an LXMF message to a destination.
 //! - `card-show` / `card-add` — the contact card a phone scans, and a phone's
 //!   card taken in (TASK-458).
+//! - `verify-release` — the post-quantum signature of a node release, for
+//!   `deploy/install.sh` (TASK-97).
 
 // Printing to stdout/stderr here is the PURPOSE of this file (binary/example/test), not a
 // debug trace. The rule "only tracing in libraries" (workspace lint
@@ -22,6 +24,7 @@ mod card;
 mod chat;
 mod contacts;
 mod link_profiles;
+mod release;
 mod serve;
 
 use link_profiles::AlsoProfile;
@@ -281,6 +284,18 @@ enum Command {
         identity: String,
         /// The card link, or `-` for stdin.
         link: String,
+    },
+    /// TASK-97: check the ML-DSA-65 signature of a downloaded node release;
+    /// the exit is 0 only when it is right. `install.sh` calls it on an update.
+    VerifyRelease {
+        /// The public key in DER (`openssl pkey -pubout -outform DER`).
+        #[arg(long)]
+        key: PathBuf,
+        /// The signature file.
+        #[arg(long)]
+        signature: PathBuf,
+        /// The signed file (`SHA256SUMS`).
+        file: PathBuf,
     },
     /// NET-RENDEZVOUS item 1: prints a link `min://node?h=&p=&id=&n=` (§3.8)
     /// for the current node — to hand out to those who want to connect.
@@ -582,6 +597,11 @@ async fn main() -> Result<()> {
             card::show(&me, &store, &label, link, Duration::from_millis(frame_ms)).await
         }
         Command::CardAdd { identity, link } => card_add(&identity, link),
+        Command::VerifyRelease {
+            key,
+            signature,
+            file,
+        } => release::verify_files(&key, &signature, &file),
         Command::Serve(args) => serve::serve(args).await,
     }
 }

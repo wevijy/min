@@ -5,12 +5,13 @@ the server image and starts containers with systemd inside).
 
     podman build -f deploy/Containerfile -t min-node .
     python3 deploy/check_install.py [--image localhost/min-node:latest] [SCENE ...]
-    python3 deploy/check_install.py --release OUT_DIR --key PUBLIC_KEY [SCENE ...]
+    python3 deploy/check_install.py --release OUT_DIR --key LINE_FILE [SCENE ...]
 
 The first form tries the working tree's install.sh with the program of an
-image; the second a finished directory of deploy/release.sh, as it is. The
-key that signed it is never asked for: `updates`, which signs releases of its
-own, runs on a copy signed with a throwaway key.
+image; the second a finished directory of deploy/release.sh, as it is, with
+the file `release-keys.sh line` made. The keys that signed it are never asked
+for: `tampered` and `updates`, which sign releases of their own, run on a copy
+signed with throwaway keys.
 Every scene runs in a fresh Debian with systemd, three at a time; each
 prints what it saw. Exit code 1 — some scene failed.
 """
@@ -57,7 +58,7 @@ class Server:
 
     def __init__(self, release: Path, *flags: str, image: str = SYSTEMD_IMAGE) -> None:
         self.name = f"min-t876-{uuid.uuid4().hex[:8]}"
-        self.key = (release / "key.pub").read_text().strip()
+        self.key = (release / "key.line").read_text().strip()
         run("podman", "run", "-d", "--name", self.name, "--systemd=always", "--privileged",
             *flags, image)
         run("podman", "cp", f"{release}/.", f"{self.name}:/rel")
@@ -132,6 +133,11 @@ def install_and_reboot(s: Server) -> str:
     return f"user {user}, port {port} in ufw and gone after remove; before reboot: {boot.split()}"
 
 
+# The signatures of a release, and an OpenSSL without ML-DSA before the real one.
+KINDS = ("ssh-ed25519", "ssh-rsa", "ml-dsa-65")
+OLD_OPENSSL = "printf '#!/bin/sh\\nexit 0\\n' > /usr/local/sbin/openssl; chmod +x /usr/local/sbin/openssl; "
+
+
 def tampered(s: Server) -> str:
     """AC 3: a build is run only when its sum and the signature are right."""
     s.refused(s.install(key="", check=False), "no published builds yet")
@@ -139,9 +145,18 @@ def tampered(s: Server) -> str:
     s.refused(s.install(check=False), "checksum of the file does not match")
     s.sh("cd /rel && sed -i /^release/!d SHA256SUMS && sha256sum install.sh min-linux-* >> SHA256SUMS")
     s.refused(s.install(check=False), "signature of the release is wrong")
-    s.sh("ssh-keygen -q -t ed25519 -N '' -f /other && rm /rel/SHA256SUMS.sig "
-         "&& ssh-keygen -Y sign -f /other -n min-node /rel/SHA256SUMS")
     s.refused(s.install(check=False), "signature of the release is wrong")
+    # Signed anew by strangers: one right signature or two are not enough.
+    s.sh("cp -r /rel /ours; RELEASE_KEYS_OPEN=1 bash /keys.sh make /other; "
+         "bash /keys.sh sign /signer /ours/SHA256SUMS; bash /keys.sh sign /other /rel/SHA256SUMS")
+    s.refused(s.install(check=False), "signature of the release is wrong")
+    for kind in KINDS:
+        s.sh(f"cp /ours/*.sig /rel; rm /rel/SHA256SUMS.{kind}.sig")
+        s.refused(s.install(check=False), "could not download")
+        s.sh(f"cp /ours/SHA256SUMS /tmp/s; bash /keys.sh sign /other /tmp/s; "
+             f"cp /tmp/s.{kind}.sig /rel/SHA256SUMS.{kind}.sig")
+        s.refused(s.install(check=False), "signature of the release is wrong")
+    s.refused(s.install(key=s.key[s.key.index("ml-dsa-65"):], check=False), "signature of the release is wrong")
     done = s.sh("bash /rel/install.sh install --yes --file /good --sha256 00", check=False)
     s.refused(done, "checksum of the file does not match")
     done = s.sh("bash /rel/install.sh install --yes --file /good", check=False)
@@ -149,7 +164,11 @@ def tampered(s: Server) -> str:
     # Control: the same file, untouched, installs.
     s.sh(f"bash /rel/install.sh install --yes --file /good --host {HOST}")
     assert s.active()
-    return "6 refusals, each for its own reason and with nothing left; control installs"
+    s.sh("min-node remove --yes --purge; cp /ours/*.sig /rel")
+    # A server whose OpenSSL is older than 3.5 says what it could not check.
+    s.sh(OLD_OPENSSL)
+    assert "post-quantum signature is not checked" in s.install().stderr
+    return "13 refusals, each for its own reason and with nothing left; controls install"
 
 
 def settings(s: Server) -> str:
@@ -202,13 +221,22 @@ def updates(s: Server) -> str:
     assert int(kept) > 1, kept
     # The same version in an older release, then a newer one with a new script only.
     sign = ("cd /rel && echo 'release %s' > SHA256SUMS && sha256sum install.sh min-linux-* >> SHA256SUMS "
-            "&& rm SHA256SUMS.sig && ssh-keygen -q -Y sign -f key -n min-node SHA256SUMS")
+            "&& bash /keys.sh sign /signer SHA256SUMS")
     s.sh("cp -r /rel /rel.new; printf x >> /rel/min-linux-$(uname -m); " + sign % "1")
     older = s.sh("min-node update", check=False)
     assert older.returncode != 0 and "older than the installed one" in older.stderr, older.stderr
     s.sh("rm -r /rel; mv /rel.new /rel; echo '# new' >> /rel/install.sh; " + sign % "99990101000000")
     s.sh("min-node update")
     assert s.sh("tail -n 1 /usr/local/bin/min-node").stdout == "# new\n", "the script stayed old"
+    # The installed program checks the post-quantum signature by itself.
+    s.sh(OLD_OPENSSL + "RELEASE_KEYS_OPEN=1 PATH=/usr/bin:/bin bash /keys.sh make /other; cp /rel/SHA256SUMS /tmp/s; "
+         "PATH=/usr/bin:/bin bash /keys.sh sign /other /tmp/s; cp /rel/SHA256SUMS.ml-dsa-65.sig /right")
+    said = s.sh("min-node update").stderr
+    assert "not checked" not in said, said
+    s.sh("cp /tmp/s.ml-dsa-65.sig /rel/SHA256SUMS.ml-dsa-65.sig")
+    forged = s.sh("min-node update", check=False)
+    assert forged.returncode != 0 and "signature of the release is wrong" in forged.stderr, forged.stderr
+    s.sh("cp /right /rel/SHA256SUMS.ml-dsa-65.sig; rm /usr/local/sbin/openssl")
     for name, number in (("old", "0.0.1"), ("broken", "99.0.0")):
         run("podman", "exec", "-i", s.name, "bash", "-c", f"cat > /{name}; chmod +x /{name}",
             stdin=FAKE % number)
@@ -222,7 +250,8 @@ def updates(s: Server) -> str:
     assert "by password" in s.sh("min-node protect").stderr
     s.sh("sed -i s/yes/no/ /etc/ssh/sshd_config.d/00-a.conf")
     assert "by key only" in s.sh("min-node protect").stderr
-    return "the same, an older release, a new script, an older and a broken version; the node goes on with the old one"
+    return ("the same, an older release, a new script, a forged signature, an older and a broken version; "
+            "the node goes on with the old one")
 
 
 # A program of the server that waits at the wanted moment: `/at-NAME` tells
@@ -485,9 +514,10 @@ def by_hand(s: Server) -> str:
 
 SCENES = [install_and_reboot, tampered, settings, copy_and_move, updates, client_killed, installer_killed,
           again, tight_umask, machine, planted, by_hand]
+OWN_SIGNER = (tampered, updates)
 
 
-def trial_release(out: Path, key: Path, image: str) -> None:
+def trial_release(out: Path, keys: Path, image: str) -> None:
     """What release.sh makes, for this machine only and without its long build."""
     out.mkdir()
     program = out / f"min-linux-{platform.machine()}"
@@ -500,26 +530,29 @@ def trial_release(out: Path, key: Path, image: str) -> None:
     sums = "".join(f"{hashlib.sha256((out / f).read_bytes()).hexdigest()}  {f}\n"
                    for f in ("install.sh", program.name))
     (out / "SHA256SUMS").write_text(f"release {time.strftime('%Y%m%d%H%M%S', time.gmtime())}\n{sums}")
-    sign(out, key)
+    sign(out, keys)
 
 
-def sign(release: Path, key: Path) -> None:
-    (release / "SHA256SUMS.sig").unlink(missing_ok=True)
-    run("ssh-keygen", "-q", "-Y", "sign", "-f", str(key), "-n", "min-node", str(release / "SHA256SUMS"))
-    shutil.copy(f"{key}.pub", release / "key.pub")
+def make_keys(keys: Path) -> None:
+    subprocess.run([HERE / "release-keys.sh", "make", keys], check=True, env=os.environ | {"RELEASE_KEYS_OPEN": "1"})
+
+
+def sign(release: Path, keys: Path) -> None:
+    run(str(HERE / "release-keys.sh"), "sign", str(keys), str(release / "SHA256SUMS"))
+    (release / "key.line").write_text(run(str(HERE / "release-keys.sh"), "line", str(keys)).stdout)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--image", default="localhost/min-node:latest")
     ap.add_argument("--release", type=Path, help="a directory made by deploy/release.sh")
-    ap.add_argument("--key", type=Path, help="the public key it is signed with")
+    ap.add_argument("--key", type=Path, help="a file with its keys: deploy/release-keys.sh line")
     ap.add_argument("scenes", nargs="*", metavar="SCENE", help=", ".join(f.__name__ for f in SCENES))
     a = ap.parse_args()
     if (a.release is None) != (a.key is None):
         ap.error("--release and --key go together")
-    if a.key and not a.key.read_text().startswith("ssh-ed25519 "):
-        ap.error("--key takes the public key (.pub), not the private one")
+    if a.key and a.key.read_text().split()[::2] != list(KINDS):
+        ap.error("--key takes the line of release-keys.sh")
     chosen = [f for f in SCENES if not a.scenes or f.__name__ in a.scenes]
     if not chosen:
         sys.exit("no such scene")
@@ -527,21 +560,23 @@ def main() -> None:
         run("podman", "build", "-t", SYSTEMD_IMAGE, "-", stdin=SYSTEMD_CONTAINERFILE)
 
     with tempfile.TemporaryDirectory() as tmp:
-        release, resigned, key = Path(tmp) / "rel", Path(tmp) / "resigned", Path(tmp) / "key"
-        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(key))
+        release, resigned, keys = Path(tmp) / "rel", Path(tmp) / "resigned", Path(tmp) / "keys"
+        make_keys(keys)
         if a.release:
             shutil.copytree(a.release, release)
-            shutil.copy(a.key, release / "key.pub")
+            shutil.copy(a.key, release / "key.line")
         else:
-            trial_release(release, key, a.image)
+            trial_release(release, keys, a.image)
         shutil.copytree(release, resigned)
-        sign(resigned, key)
-        shutil.copy(key, resigned / "key")  # the throwaway one, for the scene's own releases
+        sign(resigned, keys)
 
         def play(scene) -> bool:
             began, server = time.monotonic(), None
             try:
-                server = Server(resigned if scene is updates else release)
+                server = Server(resigned if scene in OWN_SIGNER else release)
+                if scene in OWN_SIGNER:  # these make releases of their own, with the throwaway keys
+                    run("podman", "cp", str(keys), f"{server.name}:/signer")
+                    run("podman", "cp", str(HERE / "release-keys.sh"), f"{server.name}:/keys.sh")
                 said = scene(server)
                 print(f"ok   {scene.__name__} ({time.monotonic() - began:.0f} s): {said}", flush=True)
                 return True

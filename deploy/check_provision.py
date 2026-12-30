@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_install import LEFT, SYSTEMD_CONTAINERFILE, SYSTEMD_IMAGE, Server, run, stop_at, trial_release, wait_for  # noqa: E402
+from check_install import LEFT, SYSTEMD_CONTAINERFILE, SYSTEMD_IMAGE, Server, make_keys, run, stop_at, trial_release, wait_for  # noqa: E402
 
 CLIENT = Path(__file__).resolve().parent.parent / "target/debug/examples/install_node"
 APT = ("apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv "
@@ -376,8 +376,8 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory() as name:
         tmp = Path(name)
-        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(tmp / "key"))
-        trial_release(tmp / "rel", tmp / "key", a.image)
+        make_keys(tmp / "keys")
+        trial_release(tmp / "rel", tmp / "keys", a.image)
 
         def play(what) -> bool:
             (scene, system), began, server = what, time.monotonic(), None

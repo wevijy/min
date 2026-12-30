@@ -12,7 +12,7 @@
 # There is no web panel: it would be one more door into the server.
 #
 # A downloaded build runs only after its checksum is found in SHA256SUMS and
-# that file carries a signature of the release key below. The words go to
+# that file carries a signature of each release key below. The words go to
 # stderr; stdout carries the node's link and nothing else. With --machine it
 # carries lines for a program instead.
 # pipefail: hence `grep > /dev/null` below and no `grep -q` after a pipe — it
@@ -22,9 +22,9 @@ set -euo pipefail
 # own umask is; what is secret sits in directories closed by their mode.
 umask 022
 
-# Where the releases are and the key they are signed with (an `ssh-ed25519 …`
-# line). Empty until the first release (TASK-63, TASK-79): then only --file
-# installs. The variables are for a mirror of one's own and for the tests.
+# Where the releases are and the keys they are signed with, in one line:
+# `ssh-ed25519 … ssh-rsa … ml-dsa-65 …` (deploy/release-keys.sh line). Empty
+# until the first release (TASK-63, TASK-79): then only --file installs. The variables are for a mirror of one's own and for the tests.
 RELEASE_URL="${MIN_NODE_URL:-}"
 RELEASE_KEY="${MIN_NODE_KEY:-}"
 SIGN_NAMESPACE="min-node"
@@ -189,6 +189,58 @@ check_sum() { # check_sum FILE EXPECTED
       "контрольная сумма файла не совпала, ничего не установлено" checksum
 }
 
+wrong_signature() {
+  die "the signature of the release is wrong, nothing is installed" \
+    "подпись сборки неверна, ничего не установлено" signature
+}
+
+# check_mldsa KEY SIGNATURE: 0 right, 1 wrong, 2 nothing here can tell. The
+# program installed before knows ML-DSA; without one it takes OpenSSL 3.5.
+check_mldsa() {
+  local key="$WORK/ml-dsa-65.der"
+  printf '%s' "$1" | base64 -d > "$key" 2> /dev/null || return 1
+  if [ -x "$BIN" ] && "$BIN" verify-release --help > /dev/null 2>&1; then
+    "$BIN" verify-release --key "$key" --signature "$2" "$WORK/SHA256SUMS" > /dev/null 2>&1 || return 1
+  elif openssl list -signature-algorithms 2> /dev/null | grep -i ML-DSA-65 > /dev/null; then
+    openssl pkeyutl -verify -pubin -keyform DER -inkey "$key" -rawin -in "$WORK/SHA256SUMS" \
+      -sigfile "$2" > /dev/null 2>&1 || return 1
+  else
+    return 2
+  fi
+}
+
+# Every key of RELEASE_KEY has to have signed $WORK/SHA256SUMS, so a release is
+# not forged by breaking one kind of cryptography. A signature that is missing
+# stops the installation even where nothing can check it.
+check_signatures() {
+  local kind file ssh=0 got=0
+  # shellcheck disable=SC2086 # words of a line without globs: base64
+  set -- $RELEASE_KEY
+  while [ $# -gt 0 ]; do
+    kind="$1" file="$WORK/$1.sig"
+    [ $# -ge 2 ] || wrong_signature
+    fetch "$RELEASE_URL/SHA256SUMS.$kind.sig" "$file"
+    case "$kind" in
+      ssh-ed25519 | ssh-rsa)
+        printf '%s %s %s\n' "$SIGN_IDENTITY" "$kind" "$2" > "$WORK/signers"
+        ssh-keygen -Y verify -f "$WORK/signers" -I "$SIGN_IDENTITY" -n "$SIGN_NAMESPACE" \
+          -s "$file" < "$WORK/SHA256SUMS" > /dev/null 2>&1 || wrong_signature
+        ssh=1
+        ;;
+      ml-dsa-65)
+        got=0; check_mldsa "$2" "$file" || got=$?
+        [ "$got" != 1 ] || wrong_signature
+        [ "$got" != 2 ] ||
+          say "The post-quantum signature is not checked: that takes OpenSSL 3.5. The others are right." \
+            "Постквантовая подпись не проверена: для неё нужен OpenSSL 3.5. Остальные верны."
+        ;;
+      *) wrong_signature ;;
+    esac
+    shift 2
+  done
+  [ "$ssh" = 1 ] || wrong_signature
+}
+
 # The program to install in $WORK/min, and this script in $WORK/install.sh
 # when there is one: from --file, or downloaded and checked.
 get_program() {
@@ -209,12 +261,7 @@ get_program() {
     say "Downloading…" "Скачиваю…"
     event "step download"
     fetch "$RELEASE_URL/SHA256SUMS" "$WORK/SHA256SUMS"
-    fetch "$RELEASE_URL/SHA256SUMS.sig" "$WORK/SHA256SUMS.sig"
-    printf '%s %s\n' "$SIGN_IDENTITY" "$RELEASE_KEY" > "$WORK/signers"
-    ssh-keygen -Y verify -f "$WORK/signers" -I "$SIGN_IDENTITY" -n "$SIGN_NAMESPACE" \
-      -s "$WORK/SHA256SUMS.sig" < "$WORK/SHA256SUMS" > /dev/null 2>&1 ||
-      die "the signature of the release is wrong, nothing is installed" \
-        "подпись сборки неверна, ничего не установлено" signature
+    check_signatures
     # The signed number of the release: an old one, signed as rightly as the
     # new, must not bring an old hole back.
     RELEASE="$(awk '$1 == "release" { print $2 }' "$WORK/SHA256SUMS")"
@@ -226,7 +273,7 @@ get_program() {
     check_sum "$WORK/min" "$(listed_sum "$name")"
     fetch "$RELEASE_URL/install.sh" "$WORK/install.sh"
     check_sum "$WORK/install.sh" "$(listed_sum install.sh)"
-    say "The signature and the checksum are right." "Подпись и контрольная сумма верны."
+    say "The signatures and the checksum are right." "Подписи и контрольная сумма верны."
   fi
   chmod 755 "$WORK/min"
   version_of "$WORK/min" > /dev/null ||
