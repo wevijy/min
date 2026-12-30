@@ -8,7 +8,7 @@
     <string name="onb_pitch">Messages over Bluetooth and Wi-Fi, even without the internet.\nNo phone number needed.</string>
     <string name="onb_start">Get started</string>
     <string name="onb_name_label">Your name</string>
-    <string name="onb_name_hint">This is how people nearby will see you</string>
+    <string name="onb_name_hint">This is how your contacts will see you</string>
     <string name="onb_gen_keys">Creating your keys…</string>
     <string name="onb_err_create">Couldn\'t create the account. Try again.</string>
     <!-- IDEXPORT base-3 M4: mandatory backup-phrase display on create -->
@@ -1218,7 +1218,7 @@
     <string name="card_scan_camera_settings">Open settings</string>
     <string name="card_scan_viewfinder_cd">Camera viewfinder</string>
     <string name="menu_item_checked">Checked</string>
-    <string name="onb_name_required">Enter a name: this is how others nearby will see you.</string>
+    <string name="onb_name_required">Enter a name: this is how your contacts will see you.</string>
     <string name="form_name_required">Enter a name.</string>
     <string name="form_saving">Saving…</string>
     <string name="form_discard_title">Discard what you typed?</string>

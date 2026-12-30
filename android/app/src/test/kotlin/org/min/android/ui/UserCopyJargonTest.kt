@@ -8,7 +8,7 @@ import org.junit.Test
 
 /**
  * TASK-556: the words people read are the words they use. The vocabulary
- * the user approved on 2026-11-02 replaced engineering terms ("security
+ * settled on 2026-11-02 replaced engineering terms ("security
  * verification", "a single packet", "Wi-Fi interface"), bracketed role
  * letters and shouting capitals; this keeps them from coming back, in both
  * languages. TASK-926 (decided 2026-12-29) settled one name for each thing: a
@@ -60,6 +60,23 @@ class UserCopyJargonTest {
             }
         }
         assertEquals("retired jargon in user strings", emptyList<String>(), offenders)
+    }
+
+    /**
+     * TASK-941: the name is not broadcast, it lies in the card a person gives
+     * out, so the first screen must not say that whoever is nearby reads it.
+     */
+    @Test
+    fun onboarding_name_hint_does_not_promise_nearby() {
+        for ((locale, nearby) in mapOf("values" to "nearby", "values-ru" to "рядом")) {
+            val values = strings(locale)
+            // Live control: the word is found where it belongs.
+            assertTrue("$locale: control", nearby in values.getValue("nearby_presence_near"))
+            for (name in listOf("onb_name_hint", "onb_name_required")) {
+                val text = values.getValue(name)
+                assertTrue("$locale/$name: «$text»", nearby !in text)
+            }
+        }
     }
 
     private companion object {

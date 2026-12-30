@@ -8,7 +8,7 @@
     <string name="onb_pitch">Сообщения по Bluetooth и Wi-Fi, даже без интернета.\nНомер телефона не нужен.</string>
     <string name="onb_start">Начать</string>
     <string name="onb_name_label">Ваше имя</string>
-    <string name="onb_name_hint">Так вас увидят люди рядом</string>
+    <string name="onb_name_hint">Так вас увидят ваши контакты</string>
     <string name="onb_gen_keys">Создаём ваши ключи…</string>
     <string name="onb_err_create">Не удалось создать аккаунт. Попробуйте ещё раз.</string>
     <!-- IDEXPORT base-3 M4: обязательный показ backup-фразы при создании -->
@@ -1225,7 +1225,7 @@
     <string name="card_scan_camera_settings">Открыть настройки</string>
     <string name="card_scan_viewfinder_cd">Видоискатель камеры</string>
     <string name="menu_item_checked">Отмечено</string>
-    <string name="onb_name_required">Введите имя: так вас увидят рядом.</string>
+    <string name="onb_name_required">Введите имя: так вас увидят контакты.</string>
     <string name="form_name_required">Введите название.</string>
     <string name="form_saving">Сохраняется…</string>
     <string name="form_discard_title">Сбросить введённое?</string>
