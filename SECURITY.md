@@ -232,7 +232,9 @@ improving on the analysis is:
   `PAIR-SECRET-NEVER-MOVES-ON`.
 - **Being near still tells something.** Bluetooth advertising carries Min's
   constant service UUID, so any scanner can tell that a phone runs Min
-  (`BLE-ADVERT-SERVICE-UUID-REVEALS-MIN`). The phone's Bluetooth address
+  (`BLE-ADVERT-SERVICE-UUID-REVEALS-MIN`). The app has no switch for this:
+  with Bluetooth off in the phone's settings the signal stops, but Min then
+  shows only a request to turn it back on. The phone's Bluetooth address
   changes: in a 35-minute measurement of two phones none was held longer than
   11 minutes (`BLE-ADVERT-ADDRESS-ROTATION-ON-PHONE`). But whoever stays in
   range can join the old address to the new one by the continuity of the
