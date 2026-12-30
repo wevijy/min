@@ -95,7 +95,7 @@ impl<'a> Cursor<'a> {
 
     /// Record count of the section. A cap against an inflated `u32` from an untrusted
     /// snapshot: the row is sealed under our DEK, but a forged/corrupt blob has no right to
-    /// request an allocation by a number read from disk (`WITH-CAPACITY`, `d33085b`).
+    /// request an allocation by a number read from disk (`WITH-CAPACITY`).
     /// The upper bound is how many minimum-size records would fit in the rest of the buffer.
     fn count(&mut self) -> Result<usize, GroupRegistryError> {
         let n = self.u32()? as usize;

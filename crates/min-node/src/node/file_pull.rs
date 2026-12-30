@@ -1607,7 +1607,7 @@ mod locked_ref_tests {
 
     const DEK: [u8; 32] = [0x70; 32];
 
-    /// TASK-770, security review of `7927f2602`: under the lock a reference
+    /// TASK-770, security review: under the lock a reference
     /// read out of the spool resumes from a partial file only if that file
     /// opens under its key. A partial file left under the same id by another
     /// reference (the id is the sender's choice) goes, and the pull starts

@@ -5,7 +5,7 @@
 Why this exists: `git commit -- <path>` only commits the paths you name, so a
 new file that a module declaration depends on can stay untracked while
 everything still builds locally. That is not hypothetical — `pwkdf.rs` sat
-outside the repository for four commits (fixed in `8317c29`), and every commit
+outside the repository for four commits (fixed on 2026-08-21), and every commit
 in between was unbuildable for anyone else. This project commits with explicit
 paths on purpose, because the git index is shared across worktrees, so the
 class will keep coming back.

@@ -8,8 +8,8 @@
 //! tests in `src/tests.rs` compare a key with itself within one run. This test
 //! pins what the phrase derives, as hex.
 //!
-//! Provenance: the expected values were produced by running the code at commit
-//! `77794960` once; they are a snapshot of that code, not an external vector.
+//! Provenance: the expected values were produced by running the code of
+//! 2026-12-10 once; they are a snapshot of that code, not an external vector.
 //! If this test goes red, the derivation changed — do not update the values,
 //! revert the change (or plan an identity move, §4.3).
 //!

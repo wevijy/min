@@ -6,7 +6,7 @@
 //! **Why this scene exists.** The retry fires only when a fragment reached no
 //! one AND `Transport::dropped_frames()` grew across that send. `SimInterface`
 //! answered with the trait default `0`, so the branch was unreachable in every
-//! sim scene. Measured 2026-09-13 on `fd15cd41` with a temporary counting
+//! sim scene. Measured 2026-09-13 with a temporary counting
 //! probe, `group_air_cost.toml`, 20 runs: the BLE transmitter queue cut 61% of
 //! the fragments (mean 220 of 360 per run) in 20 of 20 runs, and the retry ran
 //! 0 times in all of them.

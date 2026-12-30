@@ -223,7 +223,7 @@ class OriginalPhotoLocationTest {
     }
 
     /**
-     * TASK-715, review of `683cf157`: the cut after a refused clean is
+     * TASK-715, review: the cut after a refused clean is
      * accepted only if what remains holds no location. Two shapes where the
      * strip leaves one: a second Exif APP1 whose GPS IFD hangs off IFD1
      * (where the scrubber does not look), and a segment that does not parse,

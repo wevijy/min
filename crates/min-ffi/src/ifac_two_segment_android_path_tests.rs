@@ -16,7 +16,7 @@
 //! of substitution is visible from outside — via [`NodeApi::config_fallback`].
 //! If the message is removed, the arm turns red.
 //!
-//! **Measurement on `cbfd654`, 10 runs per state:**
+//! **Measurement on the tree of 2026-08-24, 10 runs per state:**
 //!
 //! | state | `branch` | `delivered_sections` | `ifac` | runs |
 //! |---|---|---|---|---|

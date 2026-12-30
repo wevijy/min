@@ -5,8 +5,8 @@
 # Sweep: --set seed=1,2,3.
 #
 # --- MEASUREMENT 2026-12-14 (TASK-742) ---
-# The scene delivered 0 (seed 1, `scenarios_gate::every_campaign_scene_delivers`
-# on tree c77dcc95): since TASK-592 a node sends no personal announce and
+# The scene delivered 0 (seed 1, `scenarios_gate::every_campaign_scene_delivers`):
+# since TASK-592 a node sends no personal announce and
 # answers on no permanent address unless the scene says so, and any numbers
 # above were taken before. Now `personal_announce`/`answers_permanent` are
 # on. Bench `scenarios_gate::measure_scene_delivery`

@@ -30,7 +30,7 @@ internal data class BleRadioFollow<R : BleRadioSwitch>(val move: BleRadioMove, v
  * and drops the radio, ON stops whatever is held and takes a fresh one from
  * [spawn]. [BleRadioManager.stop] keeps its challenge FSM, so a stopped
  * radio started again would let an address authenticated before the cycle
- * into ingest without a new challenge (security review of `43aea393`).
+ * into ingest without a new challenge (security review).
  */
 internal fun <R : BleRadioSwitch> followBluetoothState(
     adapterState: Int,

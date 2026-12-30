@@ -73,7 +73,7 @@
 #    90 m     2.0%       35       0.007     |       —         —         —
 #   120 m     0.2%        6       0.000     |       —         —         —
 #
-# Counterfactual at df16e0b (A4 closed, the slim not yet in; the bundle pull is ALREADY
+# Counterfactual on the tree of 2026-07-29 (A4 closed, the slim not yet in; the bundle pull is ALREADY
 # there), same seeds:
 #    30 m    74.3%      346       0.100     |    28.6%       87      0.037
 #    60 m     6.1%       32       0.020     |     2.1%       16      0.000
@@ -173,8 +173,8 @@
 # S4 split the bundle into part A (1964 B, the address is verifiable) and part B (4963 B,
 # the offline prekey, travels in the background). The S4 argument was addressed EXACTLY to this
 # scene — "two thirds of the radio are 6.9 KB key bundles" — is withdrawn here. Measured again
-# on three arms: `90761b5` (S4 codec present, wiring absent ⇒ first contact pulls the
-# monolith of 6915 B), `4c66309` (S4 whole), HEAD. One scene, seeds 1..5,
+# on three arms: before S4 (its codec present, wiring absent ⇒ first contact pulls the
+# monolith of 6915 B), S4 whole, HEAD. One scene, seeds 1..5,
 # release, ITS OWN target directory per arm. The default arm (`random`, r=30):
 #
 #   arm          delivery              frames/msg  occupancy  bytes on the wire
@@ -236,7 +236,7 @@
 # (`edge_kind = "ble"`, decision), and the BLE medium runs the field
 # reassembler (TASK-741). Bench `scenarios_gate::measure_scene_delivery`
 # (SCENE=ble_sparse SEEDS=30), the default arm (random pairs, r = 60 m), tree
-# c77dcc95 plus TASK-742:
+# with TASK-742:
 #   delivery 0.083 [q1 0.060 .. q3 0.097], min 0.047, max 0.117
 # Occupancy and frames were not read in this pass.
 schema_version = 1

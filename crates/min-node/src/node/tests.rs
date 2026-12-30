@@ -5539,7 +5539,7 @@ mod outbox_replay_resource_tests {
     }
 
     /// `OUTBOX-PAYLOAD-KIND`, false negative of the retired sniff — the shape
-    /// of `f6e318a`: an envelope row in a form the parser does not know. Every
+    /// fixed on 2026-07-17: an envelope row in a form the parser does not know. Every
     /// envelope version was such a form until `parse_envelope_outer` learned
     /// it; ver=3 rows went out as garbage broadcasts exactly this way. Here
     /// the version byte is one past the last known one.

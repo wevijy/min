@@ -55,7 +55,7 @@ interface DraftStore {
  * the store; every save through [FfiDraftStore] keeps the map in step, so a
  * chat left with a draft shows it as the list comes back.
  *
- * Security review of `85b852d5`: the map is user text in memory, so it
+ * Security review: the map is user text in memory, so it
  * belongs to one identity and goes with it — [clear] on logout, restore and
  * its rollback (`MinApp.resetNode`) and behind the app lock, as the voice
  * does; a save for another identity starts a fresh map; a failed read leaves

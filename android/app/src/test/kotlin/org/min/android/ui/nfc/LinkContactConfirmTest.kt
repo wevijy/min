@@ -38,7 +38,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
 /**
- * TASK-396 follow-up (security review of `4168b265`), TASK-414 (artboards
+ * TASK-396 follow-up (security review), TASK-414 (artboards
  * `Scan2Link`, `Scan2Error`): a card from a link pasted on "Scan" shows
  * "Add <name> to contacts?" with the ID, and reaches the contact list only on
  * that button; a link that is not a card is an error and imports nothing. A

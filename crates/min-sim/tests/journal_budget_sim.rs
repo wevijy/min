@@ -19,8 +19,8 @@
 //! warm-up: the first announce of each peer is news and must reach it.
 //!
 //! **Red arm.** Before TASK-367 every received announce, a periodic
-//! re-announce included, was an `info` line. Measured 2026-10-17 on
-//! `2b497416` with this file: 0.25 lines/min a node with 2 nodes, 2.25 with
+//! re-announce included, was an `info` line. Measured 2026-10-17
+//! with this file: 0.25 lines/min a node with 2 nodes, 2.25 with
 //! 10 and 7.25 with 30, against a budget of 1.81. The gate runs the room of
 //! 10, which that code fails.
 

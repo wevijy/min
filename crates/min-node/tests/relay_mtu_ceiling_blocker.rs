@@ -2,9 +2,9 @@
 //! `RELAY-DOES-NOT-CHECK-MTU` — the blocker is lifted, the relay drops the oversized frame.
 //!
 //! The row waited for two predecessors. The first was the unsegmented
-//! group meta (4040 B in one frame); the send half of segmentation removed it
-//! (`3f96fc1`). The second and last was the 1-1 PQXDH/MLS handshake over a Link
-//! (PQXDH → MLS, `min_node::ratchet_session`) — a counterfactual on the frame of `e622a90`
+//! group meta (4040 B in one frame); the send half of segmentation removed it.
+//! The second and last was the 1-1 PQXDH/MLS handshake over a Link
+//! (PQXDH → MLS, `min_node::ratchet_session`) — a counterfactual on the tree of 2026-09-02
 //! showed that after the first predecessor, the oversized frame from live traffic is produced
 //! by exactly it: **4 triggers in `ble_relay_e2e`**, all of one
 //! class (`target=link_id`, `context=0x10` = [`CONTEXT_RATCHET`]):
@@ -16,12 +16,12 @@
 //! | 2052 B | 2009 | `link_id` | `0x10` |
 //!
 //! The group meta does not appear in this list: it is addressed to a destination
-//! (`target=single`), and with `3f96fc1` plus `e622a90` it is cut into fragments,
+//! (`target=single`), and since 2026-09-02 it is cut into fragments,
 //! which pass the relay normally (see [`group_meta_fragment_now_fits_the_relay_ceiling`]).
 //!
 //! Since TASK-366 the handshake carries no PQXDH of its own (its PSK comes from
 //! the upgraded Link) and BUNDLE_REQUEST is 41 B; the lengths below are the
-//! frame of `e622a90`, kept as the record of why an oversized stage travels as
+//! frame of 2026-09-02, kept as the record of why an oversized stage travels as
 //! a Resource. A KeyPackage or a Welcome still can outgrow a frame.
 //!
 //! # Decision (R): a Resource over the already-raised Link
@@ -103,7 +103,7 @@ const ORIGINATOR_BUDGET_BYTES: usize = 499;
 /// must turn red on a change of value, not silently follow it.
 const BUNDLE_REQUEST_WIRE_BYTES: usize = 1626;
 
-/// The probe measurement on `e622a90` was 1711 B: the relayed copy carried the
+/// The probe measurement of 2026-09-02 was 1711 B: the relayed copy carried the
 /// relay's 24-byte `transport_id`. TASK-625: it no longer does, the relayed
 /// copy weighs what the originator's frame does.
 const MEASURED_RELAYED_WIRE_BYTES: usize = 1687;
@@ -149,7 +149,7 @@ fn pq_handshake_over_link_no_longer_takes_the_raw_relay_path() {
     assert_eq!(
         would_be_relayed.wire_len(),
         MEASURED_RELAYED_WIRE_BYTES,
-        "the length diverged from the probe measurement at `e622a90` — rerun the control arm",
+        "the length diverged from the probe measurement of 2026-09-02 — rerun the control arm",
     );
     assert_eq!(
         oversize_for_relay(&would_be_relayed),

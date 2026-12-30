@@ -69,7 +69,7 @@ class StatusMappingTest {
         // FFI variant; this test records the intent that "the mapping is total".
         FfiMsgStatus.entries.forEach { mapStatus(it) }
         // The fourth variant — `StoredOnNode` (the envelope accepted by a propagation node
-        // for storage, `dd16dee`); the UI shows it as SENDING, there is no badge of its own
+        // for storage, the commit of 2026-08-12); the UI shows it as SENDING, there is no badge of its own
         // yet. The literal stood as `3` and had been red since that very commit:
         // the unit gate ran only assemble+lint, and nobody ran the Kotlin unit tests.
         // The mismatch was found when the gate was widened to

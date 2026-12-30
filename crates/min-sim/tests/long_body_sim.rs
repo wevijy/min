@@ -39,10 +39,10 @@
 //! | 96 KB | — | 0.417..0.500 (5..6/12) |
 //!
 //! The cause is not one commit but the sum of the day's edits; a frequency measurement
-//! of the fall in `dense_cadence` (5 runs per point): base `abbd553` **0/10**, already at
-//! `0e83b1c` (adaptive RTT returned to the retry path, retry interval
-//! 6.05 → 1.0 s) **3/5**, then a plateau of 2..3/5, and at `52314c6` (`A5-PULL`,
-//! first contact no longer waits for the poll tick) **5/5**: deterministic.
+//! of the fall in `dense_cadence` (5 runs per point): base **0/10**, already with
+//! adaptive RTT returned to the retry path (retry interval
+//! 6.05 → 1.0 s) **3/5**, then a plateau of 2..3/5, and with `A5-PULL`
+//! (first contact no longer waits for the poll tick) **5/5**: deterministic.
 //! Therefore the dense arm was moved to **64 KB**: the same margin the scene
 //! had at 32 KB before the edits (9/12), and not an
 //! If the margin disappears again, the safeguard in `dense_cadence_…` will say so, and the correct
@@ -319,7 +319,7 @@ fn one_send_is_one_transfer_not_a_storm_of_restarts() {
 /// written and was NOT executed: LRRTT was sent only from the PQ-Link branch, which
 /// has no production entry, so the link's RTT was always unknown and
 /// Resource everywhere took the conservative 6 s. The mechanism returned to the path
-/// (`PKT-F6b`/`0e83b1c`), and what must be guarded is exactly reachability: it can be removed
+/// (`PKT-F6b`), and what must be guarded is exactly reachability: it can be removed
 /// again silently, and it would show only as latency.
 ///
 /// **Measurement, 5 seeds × 3 arms, 128 KB single send** (median

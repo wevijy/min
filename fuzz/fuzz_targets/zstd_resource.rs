@@ -30,7 +30,7 @@
 //!   the seeds `rle_oversize_block*`;
 //! - any body holding a legacy (v0.1-v0.7) magic: the legacy one-shot and
 //!   streaming decoders are separate code and disagree (`Error (generic)`, seed
-//!   `legacy_v07_diverges`). Legacy support was on at 545ce4cc only because
+//!   `legacy_v07_diverges`). Legacy support used to be on only because
 //!   zstd's default features include it; it is off since TASK-324, and both
 //!   sides now refuse.
 //!

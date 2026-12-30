@@ -8,7 +8,7 @@
 //! Resource-over-Link costs roughly 14× the packets for a six-member group —
 //! a calculation, never a measurement". The "14×" figure came from the withdrawn
 //! `SIM-GROUP-SCENE` and was never checked. The part 2 measurement
-//! (`e622a90`) contradicts it: on ONE payload (signed-wire 3148 B) the Resource
+//! (2026-09-02) contradicts it: on ONE payload (signed-wire 3148 B) the Resource
 //! gave 9 frames against 16 for chunking, i.e. cheaper, not dearer.
 //!
 //! # Instrument (exists WITHOUT edits in the node)
@@ -56,7 +56,7 @@
 //! multiplier and cancels in `Q`. If the numbers of meta objects diverge,
 //! the backlog line's claim is wrong, and this must be said.
 //!
-//! # Measurement 2026-09-03 (frame: main tree at `4a0d758`, `min-node` and
+//! # Measurement 2026-09-03 (frame: main tree of 2026-09-02, `min-node` and
 //! `min-packet` not edited; three runs, seeds 1..=5 in each)
 //!
 //! **Reading 2 materialised: the "14×" estimate is REFUTED.** Not by the multiplier —

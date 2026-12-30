@@ -3,8 +3,8 @@
 //! holds IN FLIGHT AT THE SAME TIME, when the recipient returns to a queue of N
 //! envelopes.
 //!
-//! The scene is `prop_fanout_concurrency.toml` (added by the `PKT-F9b` rollers and
-//! `5d7de04`): A(0) sender, C(1) propagation node, B(2) recipient, the line
+//! The scene is `prop_fanout_concurrency.toml` (added by the `PKT-F9b` rollers,
+//! 2026-08-23): A(0) sender, C(1) propagation node, B(2) recipient, the line
 //! 0-1-2, C is **not** a relay ⇒ there is no transport path A<->B at any moment, and
 //! the only bridge between them is the propagation leg. N envelopes from A to
 //! B reach C AT ONE MOMENT (t=5 s) while B is offline; B returns at second 90,
@@ -269,7 +269,7 @@ fn uncapped_arm_fans_out_one_link_per_envelope() {
 ///
 /// TASK-395: B's card now reaches C when B comes back at 90 s rather than
 /// with B's announce at 240 s, so the widest pass found 40, not 49 (seed 1;
-/// 49 on `c91f6645`): the rest of A's uploads were still on their way.
+/// 49 before it): the rest of A's uploads were still on their way.
 /// TASK-802: the 49 are filed at 5 s and the late one at 245 s.
 #[test]
 fn a_late_upload_rides_the_next_pass() {

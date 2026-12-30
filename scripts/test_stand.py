@@ -26,7 +26,7 @@ NETWORK = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy 
   <node text="People on the same Wi-Fi network" checkable="false" checked="false" clickable="false" bounds="[179,528][689,568]" />
  </node>
  <node text="Build" checkable="false" checked="false" clickable="false" bounds="[74,700][300,740]" />
- <node text="fb9be3d92" checkable="false" checked="false" clickable="false" bounds="[700,700][1006,740]" />
+ <node text="fa1b2c3d4" checkable="false" checked="false" clickable="false" bounds="[700,700][1006,740]" />
  <node text="" checkable="false" checked="false" clickable="true" bounds="[32,2086][370,2221]">
   <node text="Chats" checkable="false" checked="false" clickable="false" bounds="[165,2182][237,2216]" />
  </node>
@@ -203,7 +203,7 @@ class Screen(unittest.TestCase):
 
     def test_row_of_a_tappable_row_and_of_an_info_line(self):
         self.assertIn("People on the same Wi-Fi network", ui.same_row(self.nodes, self.index("Wi-Fi")))
-        self.assertEqual(ui.same_row(self.nodes, self.index("Build")), ["Build", "fb9be3d92"])
+        self.assertEqual(ui.same_row(self.nodes, self.index("Build")), ["Build", "fa1b2c3d4"])
 
     def test_rows_skip_tabs_and_whole_screen_containers(self):
         self.assertEqual(ui.tappable_rows(self.nodes), ["Wi-Fi | People on the same Wi-Fi network"])

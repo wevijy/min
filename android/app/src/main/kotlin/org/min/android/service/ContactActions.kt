@@ -349,7 +349,7 @@ class ContactActions internal constructor(
 }
 
 /**
- * TASK-396 follow-up (security review of `4168b265`): the store half of a
+ * TASK-396 follow-up (security review): the store half of a
  * card import. The contact list feeds trust elsewhere (channel discovery
  * shows a contact's channels without "strangers"), so only an in-person
  * import puts the address there and marks it verified: a camera scan the

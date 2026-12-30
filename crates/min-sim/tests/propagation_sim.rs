@@ -1120,7 +1120,7 @@ fn explore_refusing_node_hour_bytes() {
 
 /// TASK-824 (AC#3): a node from before TASK-824 refuses with no word on
 /// when to come back, and its client retries as it did: the attempts of
-/// the steady hour fall where they fell before (measured on `fb8903cbf`,
+/// the steady hour fall where they fell before (measured on 2026-12-18,
 /// `explore_refusing_node_hour_bytes`).
 #[test]
 fn a_refusal_without_a_reason_keeps_the_ladder() {

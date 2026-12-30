@@ -7,7 +7,7 @@
 //! and, where the owner's or a relay's output is needed, takes it from the real
 //! handler on the sending side instead of rebuilding it with a builder.
 //!
-//! Readings registered before the first run on base `894ec737` (`77964cae`
+//! Readings registered before the first run on the base (the tree of 2026-09-13
 //! plus the behaviour-neutral gate extraction), where the owner is read from
 //! the `min:welcome_owner_sig` anchor and checked against leaf 0:
 //!
@@ -48,7 +48,7 @@ mod common;
 const LXMF_HEADER_LEN: usize = 2 * ADDRESS_LEN + 64;
 
 /// Owner burst on the wire for this 3-member scene, measured by T6's own
-/// println. On base `894ec737` it was 4419 B (Welcome 1128 B, Commit 865 B).
+/// println. On the base of 2026-09-13 it was 4419 B (Welcome 1128 B, Commit 865 B).
 /// The owner binding grew the Welcome by 64 B and the Commit by 4 B, and the
 /// 2108 B anchor left the wire. The estimate made before the code also said
 /// 2379 B, but from a 4407 B base and 80 B of growth: two 12 B errors cancel.
@@ -205,7 +205,7 @@ impl Node {
 }
 
 /// The strongest claim a sender can put on the wire about who owns the group.
-/// On base `894ec737` that was an owner anchor signed by the sender himself;
+/// On the base of 2026-09-13 that was an owner anchor signed by the sender himself;
 /// with the anchor gone from the wire it is the bare Welcome he signs.
 fn self_asserted_welcome(
     sender: &PrivateIdentity,

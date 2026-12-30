@@ -4,8 +4,8 @@
 //!
 //! # Question
 //!
-//! Measurement №2 (`min-node/tests/ifac_foreign_frames_downstream.rs`, commits
-//! `453ddd6`/`7d05f23`) showed: a node WITHOUT an IFAC segment parses ~7% of frames
+//! Measurement №2 (`min-node/tests/ifac_foreign_frames_downstream.rs`,
+//! 2026-08-25) showed: a node WITHOUT an IFAC segment parses ~7% of frames
 //! of a neighbour WITH a segment, and with `transport.mode = on` relays them further into
 //! its own network **already without the wrapper**. Exactly one thing remains unmeasured: how many
 //! transmissions the mesh generates for ONE such frame. Whether it is a defect or dust
@@ -49,7 +49,7 @@
 //! pool — `anchored`: the same frames whose hop counter is rewritten to 0.
 //! Then each histogram level is the depth of the cascade, and the plateau is readable.
 //!
-//! # What was measured (2026-08-25, worktree at `8820459`, release)
+//! # What was measured (2026-08-25, release)
 //!
 //! **The coefficient grows linearly with the number of transport nodes and runs into not the
 //! mesh but the hop counter.** Five campaigns, **354 runs**, 17 500

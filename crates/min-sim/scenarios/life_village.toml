@@ -18,7 +18,7 @@
 # Read `e2e.delivery_ratio`, `e2e.p50_ms`/`e2e.p95_ms`,
 # `cost.bytes_per_delivered`, `medium.collision_rate`.
 #
-# --- MEASUREMENT 2026-10-16, tree bbdcde94, release, seeds 1-10 ---
+# --- MEASUREMENT 2026-10-16, release, seeds 1-10 ---
 # median [min..max] over 10 seeds, the run command above.
 #   base (announce 240 s): delivery 0.738 [0.487..0.950]
 #       p50 75.5 s [12.3..123.3], p95 213 s [197..231], 5350 B per delivered,
@@ -41,7 +41,7 @@
 # of announces is the other lever (TASK-369).
 #
 # --- MEASUREMENT 2026-10-16, release, seeds 1-10 (TASK-373) ---
-# before: tree edf50795 (start window of TASK-369, every node starts at t=0)
+# before: start window of TASK-369, every node starts at t=0
 #   delivery 1.000 [0.963..1.000], p50 10 ms, p95 36 s [2.3..112],
 #   4490 B per delivered, collisions 39.5 [20..68] (2.7 %), silent 0 [0..3]
 # after: `start_jitter_ms = 1000` (each node starts at a seeded moment of the
@@ -64,7 +64,7 @@
 # so, and the numbers above were taken before. Now `personal_announce`/
 # `answers_permanent` are on (Wi-Fi: the edges stay on the default address).
 # Bench `scenarios_gate::measure_scene_delivery` (SCENE=life_village
-# SEEDS=30), the default arm, tree c77dcc95 plus TASK-742:
+# SEEDS=30), the default arm, tree with TASK-742:
 #   delivery 1.000 [q1 1.000 .. q3 1.000], min 0.975, max 1.000
 schema_version = 1
 name = "life_village"

@@ -432,7 +432,7 @@ fn the_spool_drain_records_no_file_for_an_erased_message() {
     assert!(!disk.store.take_file_offered());
 }
 
-/// TASK-770, security review of `7927f2602`: what a pull under the lock left
+/// TASK-770, security review: what a pull under the lock left
 /// on the disk is taken up by the drain only if it opens under the key of
 /// the reference the drain records. The id is the sender's choice, so a
 /// second reference may name it with another key (another sender, or the

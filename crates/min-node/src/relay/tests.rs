@@ -177,7 +177,7 @@ fn oversize_is_seen_exactly_at_the_budget_edge() {
 /// as a relayed frame: oversize stages go as a Resource over the already
 /// established Link (`node::send_ratchet_stage`,
 /// `ratchet_session::wrap_handshake_resource`), by the same method that
-/// group meta used earlier (`3f96fc1`). The length layout and the history of
+/// group meta used earlier. The length layout and the history of
 /// the blocker: `tests/relay_mtu_ceiling_blocker.rs`.
 ///
 /// The arm turns red if the drop is ever removed without the replacement: then

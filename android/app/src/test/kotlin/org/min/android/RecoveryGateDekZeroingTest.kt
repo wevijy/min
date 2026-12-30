@@ -15,9 +15,9 @@ import org.junit.Test
  * The backlog entry's original premise ("RecoveryGateScreen never zeroes the
  * DEK it gets from `recoveryUnwrapDek`") was checked against the current
  * tree and found stale: `unlockNodeDekAsync`'s `finally { dek.fill(0) }`
- * (added by `88a85665`, on a branch parallel to the one that wired
+ * (added on 2026-09-08, on a branch parallel to the one that wired
  * `RecoveryGateScreen` through it) already zeroes the exact same array
- * reference `RecoveryGateScreen` passes in, once merged (`60d1bc17`). No
+ * reference `RecoveryGateScreen` passes in, once merged (2026-09-09). No
  * production code change was needed; these two assertions lock the fact in
  * so a future edit can't silently reopen it.
  */

@@ -13,7 +13,7 @@
 //!
 //! The curve was re-measured after A5 (business card 7008 → 187 B) and A6 (dedup of
 //! announce relaying), and not as "before/after from memory" but as a **counterfactual**:
-//! arm was run on `df16e0b` (A4 closed, no slim yet) with the same scenario,
+//! arm was run on the tree of 2026-07-29 (A4 closed, no slim yet) with the same scenario,
 //! the same seeds and the same medium model (the diff of `medium.rs` between the arms
 //! comments only). The bundle-pull mechanism in the counterfactual is ALREADY present
 //! brought by A4), so the difference between the arms is exactly the slim.
@@ -81,12 +81,12 @@
 //! The split into two regimes was introduced as temporary: "while `SIM-FIND-13`
 //! is open, first contact is dearer, later we will collapse it". The word "temporary" was removed
 //! by a measurement, not by a deadline (the status of the `SIM-FIND-13` record itself is
-//! tracked internally, here only the numbers). Counterfactual arm: a worktree at `90761b5`
+//! tracked internally, here only the numbers). Counterfactual arm: a worktree before S4
 //! (the S4 codec already exists, the WIRING does not yet: first contact pulls the 6915 B monolith),
-//! after: `4c66309`; between the arms there is nothing except S4. Plus a third arm:
+//! after: S4 itself; between the arms there is nothing except S4. Plus a third arm:
 //! HEAD, to separate S4 from wave D. 5 seeds, release, medians:
 //!
-//! | N=15, `ble_crowd` | before S4 (`90761b5`) | S4 (`4c66309`) | HEAD |
+//! | N=15, `ble_crowd` | before S4 | S4 | HEAD |
 //! |------------------------|---|---|---|
 //! | `random`, delivery | 0.907 [0.867..0.953] | 0.960 [0.930..0.970] | **0.983** [0.957..0.993] |
 //! | `random`, p50          | **1295** [288..1787] | 63 [63..77] | **50** [47..57] |
@@ -173,10 +173,10 @@ const MID_CROWD_FIRST_CONTACT_FLOOR: f64 = 0.85;
 /// delivery.
 ///
 /// Measurement: HEAD 50 ms [47..57] (5 seeds; a repeat with `--jobs 1` gave 50 [46..55]),
-/// counterfactual `90761b5` — 1295 ms [288..1787]. The 150 ms ceiling lies 2.6 times
+/// counterfactual (before S4) — 1295 ms [288..1787]. The 150 ms ceiling lies 2.6 times
 /// above the worst HEAD seed and twice below the BEST seed of the counterfactual, i.e.
 /// the gate turns red on a return of the monolith and does not turn red on the spread. Verified
-/// with both arms: on `90761b5` this assert fails (`p50 1787 ms [289..2289]`),
+/// with both arms: before S4 this assert fails (`p50 1787 ms [289..2289]`),
 /// on HEAD it passes.
 ///
 /// **What it does not catch by itself.** The percentile is computed over DELIVERED
@@ -193,13 +193,13 @@ const MID_CROWD_FIRST_CONTACT_FLOOR: f64 = 0.85;
 /// p50 across seeds 555 / 5295 / 6038 ms (release, `run_campaign`),
 /// air 97–102 s. The fix preserves the M3-proven identity of a peer known from the
 /// business card: `ToVerify` pulls 97 → 0 (seed 1), p50 56 / 68 / 60 ms, air
-/// 73–77 s (release, 3 seeds). The counterfactual `90761b5` is a fixed commit,
+/// 73–77 s (release, 3 seeds). The counterfactual is a fixed commit,
 /// its 1787 ms do not depend on HEAD, so 150 ms again separates a return of the
 /// monolith from the spread.
 const MID_CROWD_FIRST_CONTACT_P50_CEILING_MS: f64 = 150.0;
 /// Floor of the "everyone writes to one" regime (`pairs = all_to_one`): first contact
 /// is amortised, but the whole load converges on one receiver's radio.
-/// A7 measurement 0.780 [0.697..0.997]; the same point BEFORE the slim (counterfactual `df16e0b`) —
+/// A7 measurement 0.780 [0.697..0.997]; the same point BEFORE the slim (counterfactual) —
 /// **0.210**; the HEAD measurement after S4 — 0.847 [0.707..1.000], i.e. the point stands
 /// still, and its spread across seeds is almost a third of the scale.
 ///
@@ -248,7 +248,7 @@ const ANNOUNCE_AIRTIME_CEILING_PCT: f64 = 1.5;
 /// Resource over the raised Link (design R): the cost of the ML-KEM key (1568 B)
 /// is no longer spread over frames but travels as separate Resource parts, legitimately
 /// raising the air share at acquaintance: **66.5% [66.3..66.7]**
-/// (`random`, same tree, `d15a08af`) and **41.6% [40.99..41.85]**
+/// (`random`, same tree) and **41.6% [40.99..41.85]**
 /// (`all_to_one`/`Pairs::Repeating`, same run). Both figures are above the old
 /// ceiling of 60%: this is not a regression but the measured cost of an already approved design.
 ///
@@ -264,8 +264,8 @@ const ANNOUNCE_AIRTIME_CEILING_PCT: f64 = 1.5;
 /// **Ceiling raised 70% → 75% (`LINK-PQ-DELIVERY-LEGS`
 /// step 3).** M1 and M3 of the chat Link upgrade
 /// carry ML-KEM-1024 and travel as a Resource, i.e. into the same share: **71.8%
-/// [71.7..72.1]** (`random`, 3 seeds, debug, tree of step 3 on top of
-/// `a4b5414d`). Spread 0.4 pp, margin to the ceiling 3 pp, i.e. five times
+/// [71.7..72.1]** (`random`, 3 seeds, debug, tree of step 3,
+/// 2026-09-22). Spread 0.4 pp, margin to the ceiling 3 pp, i.e. five times
 /// the spread: the ceiling turns red on an extra Resource stage in acquaintance and does not
 /// turn red on node placement. Part of this cost is the repeated bundle pull, which
 /// `CHAT-UPGRADE-REPULLS-THE-BUNDLE` will remove; after
@@ -489,7 +489,7 @@ const STORM: &str = include_str!("../scenarios/announce_storm.toml");
 const STORM_NODES: u32 = 20;
 /// Ceiling of `medium.collision_rate`, median of [`SEEDS`], in the storm above.
 ///
-/// Measured 2026-10-16 on `a7413bc6`: 0.0 [0.0..0.0]. Counterfactual arms on
+/// Measured 2026-10-16: 0.0 [0.0..0.0]. Counterfactual arms on
 /// the same tree, this test: the first announce at once (TASK-369 out) 8.2 %
 /// [7.8..15.8], and with the per-tick shift out as well (TASK-360) 25.0 %
 /// [22.5..37.5]. Two percent lies under the best seed of either arm.

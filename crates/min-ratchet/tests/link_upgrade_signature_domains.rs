@@ -94,7 +94,7 @@ const fn site(
 
 use Call::{MldsaSign, PrivateBytes, Sign, SignDeterministic, SignKeyBytes};
 
-/// Rows 1–13 are the design's table (revision 4, frame `36657373`); 14–16 are
+/// Rows 1–13 are the design's table (revision 4, tree of 2026-09-19); 14–16 are
 /// this upgrade.
 const SITES: &[Site] = &[
     // TASK-469: the same call also signs the restore refusal, the LP

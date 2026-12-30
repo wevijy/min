@@ -8,8 +8,8 @@
 //! (determinism, "another seed — another key", the pair opens a seal); a
 //! changed `info` passes all of them. This test pins the outputs as hex.
 //!
-//! Provenance: the expected values were produced by running the code at commit
-//! `28dc3a7b` once; they are a snapshot of that code, not an external vector.
+//! Provenance: the expected values were produced by running the code of
+//! 2026-12-10 once; they are a snapshot of that code, not an external vector.
 //! If this test goes red, the derivation changed — do not update the values,
 //! revert the change.
 //!

@@ -15,7 +15,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayOutputStream
 
 /**
- * Review of `1883bbff` (TASK-715/716, fail closed): where the reading of a
+ * Review (TASK-715/716, fail closed): where the reading of a
  * photo stops short, it must not say "no metadata here".
  *
  * - [PhotoLocation.located] says "Android already removed the place" only

@@ -644,7 +644,7 @@ fn main() {
 
     // --- Combination with half (a): a 6- and 12-member group, a short
     //     group meta sent to EACH member by a separate Resource push over a Link. ---
-    // The numbers of half (a) were measured SEPARATELY (`171ddd61`,
+    // The numbers of half (a) were measured SEPARATELY (2026-09-14,
     // `group_meta_short_resource_cost.rs`, 10 of 10 runs): exactly 4 frames
     // (ADV+REQ+PART+PRF) and 453 B per EACH meta object as a Resource, against 1
     // frame / 292-293 B as one packet. Not re-measured here — cited.

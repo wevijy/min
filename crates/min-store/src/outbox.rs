@@ -136,7 +136,7 @@ const PAYLOAD_KIND_SIGNED_LXMF: i64 = 4;
 /// The column carries three different wire formats plus "nothing yet", and
 /// the replay dispatch used to tell them apart by sniffing the bytes
 /// (`payload[..ADDRESS_LEN] == dest_hash`, `parse_envelope_outer`). The sniff
-/// was patched twice (`7c652fc`, `f6e318a`), each time after a form it did not
+/// was patched twice (2026-07-15, 2026-07-17), each time after a form it did not
 /// know was broadcast as a garbage packet. The writer knows what it stores, so
 /// the writer records it; readers match on this and never on the bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

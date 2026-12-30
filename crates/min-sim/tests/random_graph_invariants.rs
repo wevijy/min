@@ -9,7 +9,7 @@
 //! the looser [`SWEEP_LIMITS`]. A failed seed prints the command that
 //! replays it alone.
 //!
-//! The numbers below were taken on the tree of TASK-364 (base `7a95d829`),
+//! The numbers below were taken on the tree of TASK-364,
 //! debug, each run on its own paused runtime. Take them again with
 //! ```text
 //! MIN_SIM_GRAPH_SEEDS=1-60 cargo test -p min-sim --test random_graph_invariants \

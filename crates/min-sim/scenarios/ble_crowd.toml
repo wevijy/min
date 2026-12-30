@@ -56,7 +56,7 @@
 # message is addressed to a NEW person. This is one of two real scenes, and until
 # A7 only this one was published. The second — interlocutors repeat:
 #   --set workload.pairs=all_to_one --set workload.sink=0
-# The 'before slim' column is the counterfactual at df16e0b (A4 closed, slim not yet in;
+# The 'before slim' column is the counterfactual on the tree of 2026-07-29 (A4 closed, slim not yet in;
 # the bundle pull mechanism itself IS already there), the same seeds, the same medium.rs.
 #
 #        STRANGERS (pairs = random)      |   ACQUAINTED (all_to_one)
@@ -153,7 +153,7 @@
 # The edges are BLE addresses now (`edge_kind = "ble"`, decision) and
 # the BLE medium runs the field reassembler (TASK-741). Bench
 # `scenarios_gate::measure_scene_delivery` (SCENE=ble_crowd SEEDS=10), the
-# default arm, debug, tree c77dcc95 plus TASK-742; no before on this bench:
+# default arm, debug, tree with TASK-742; no before on this bench:
 #   10 seeds, delivery median 0.993 [q1 0.990 .. q3 0.997], min 0.987, max 1.000
 schema_version = 1
 name = "ble_crowd"

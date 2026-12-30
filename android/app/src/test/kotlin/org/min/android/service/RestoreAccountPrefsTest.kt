@@ -235,7 +235,7 @@ class RestoreAccountPrefsTest {
     }
 
     /**
-     * Security review of `665aff5c`: a backup's book that does not apply
+     * Security review: a backup's book that does not apply
      * (cut, or of a layout this build does not read) leaves the phone's book
      * as it was, so it must not count as put in place: the old account's
      * contacts would stay in the restored one.

@@ -8,7 +8,7 @@ import org.junit.Test
 
 /**
  * TASK-472: a second handshake from a central the GATT server already holds
- * must not take the held link down; a disconnect does (review of `9dee951d`).
+ * must not take the held link down; a disconnect does (review).
  * Android names both connections by the same device address; [HeldCentralLinks]
  * tells them apart by the signs a new connection makes. The phone's journal of 2026-10-26 (`phone-diag-5.log`,
  * phone ms) is replayed where it has the numbers.
@@ -28,7 +28,7 @@ class HeldCentralLinksTest {
     private fun HeldCentralLinks.disconnect(addr: String) = forget(addr)
 
     /**
-     * Review of `9dee951d`, finding 1 (fail-open): connect, MTU and Identity read come
+     * Review, finding 1 (fail-open): connect, MTU and Identity read come
      * from anyone who can use the central's address, so they must not keep an `Authed`
      * link through a disconnect.
      */
@@ -41,7 +41,7 @@ class HeldCentralLinksTest {
         assertFalse("held after a disconnect", links.holds(PC))
     }
 
-    /** Review of `9dee951d`, finding 2: inbound bytes after a disconnect must not renew trust. */
+    /** Review, finding 2: inbound bytes after a disconnect must not renew trust. */
     @Test
     fun inbound_after_a_disconnect_does_not_renew_the_trust_window() {
         val links = heldAt(T0)

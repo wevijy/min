@@ -235,7 +235,7 @@ object PhotoLocation {
      * `ACCESS_MEDIA_LOCATION` the file with its Exif GPS blanked in place,
      * so the preview says what is true of these bytes, not of the camera.
      *
-     * Fail closed (review of `1883bbff`): "no place" only when every part
+     * Fail closed (review): "no place" only when every part
      * was read. Located: a non-zero latitude/longitude by the platform's
      * ExifInterface; any format but JPEG (its XMP and other parts are not
      * read here); in a JPEG, a GPS value that names a place in the Exif of

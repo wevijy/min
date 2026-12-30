@@ -50,8 +50,8 @@ object PhotoMetadata {
     /**
      * The format of a file whose first bytes are [head]; `null` when it is
      * none of these. A HEIF is told by any of its brands, major or
-     * compatible ([isHeif], as [HeifMetadata] reads it — review of
-     * `1883bbff`); an `ftyp` that does not fit in [head] or does not read is
+     * compatible ([isHeif], as [HeifMetadata] reads it; from
+     * the review); an `ftyp` that does not fit in [head] or does not read is
      * taken for a HEIF, so the strict reader decides and refuses what it is
      * not (fail closed: never sent as picked unread).
      */
@@ -90,7 +90,7 @@ object PhotoMetadata {
      * [source] without its metadata, by request. The lossless [clean] first;
      * a JPEG it refuses (fail closed) is [PhotoLocation.strip]ped instead,
      * which cuts off what follows the image and every XMP, and the result
-     * must then pass [clean] itself (review of `683cf157`: the strip copies a
+     * must then pass [clean] itself (review: the strip copies a
      * part it does not parse as it is). Anything else refused stays refused.
      *
      * Suspends: both passes copy the picture, up to `MAX_SOURCE_BYTES`, and

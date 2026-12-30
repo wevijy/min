@@ -51,7 +51,7 @@ with literals, not with the same constants that the mapping uses.
 ## 2. Coverage table
 
 ⚠️ **RE-MEASURED 2026-10-12 (`SIM-COVERAGE-HMU-NOT-ZERO`, TASK-272) on all 42
-scenes, tree `dac91e28`.** The survey before it (2026-08-23, 31 scenes, history
+scenes.** The survey before it (2026-08-23, 31 scenes, history
 below) had eleven scenes added after it, and one of them broke a zero the
 table still reported:
 
@@ -60,7 +60,7 @@ table still reported:
 | Resource HMU `0x04` | 0 / 31 | **1 / 42**, 2 (`res_serialize_contention`) |
 | Data with unknown context | 3 / 31, 5 | **39 / 42**, 2369 |
 
-`res_serialize_contention` (added 2026-09-08, `9ee53529`) sends a
+`res_serialize_contention` (added 2026-09-08) sends a
 `payload_bytes = 32768` body, about 76 parts. That is above the HMU threshold
 §3.4 and §7 measured on `long_body` with `--set` (1 HMU at 32 KB, zero at
 16 KB), so §3.4 holds: HMU needs a large transfer, and the default
@@ -68,7 +68,7 @@ table still reported:
 
 The second row is not explained by this instrument: `DataOther` merges every
 Data context the table has no row for (`0x09`, `0x0A`, `0x12`, `0x14`). The
-likely source is `CONTEXT_PAIR_ACK 0x14` (2026-09-30, `56c8d1c7`), acked on every
+likely source is `CONTEXT_PAIR_ACK 0x14` (2026-09-30), acked on every
 pair transfer, but splitting the row needs a per-context measurement —
 UNCONFIRMED.
 
@@ -76,7 +76,7 @@ Previous re-measurement, kept as history:
 
 ⚠️ **RE-MEASURED 2026-08-23 (`SIM-COVERAGE-MATRIX-STALE`). The earlier numbers
 were three weeks stale and wrong.** The previous survey was taken on
-**2026-08-02 on tree `6561829`**. Many rows closed in those three weeks, and the
+**2026-08-02**. Many rows closed in those three weeks, and the
 table was not re-measured. Of its thirteen zero cells, **eight turned out not to
 be zeros**:
 
@@ -109,9 +109,9 @@ each zero makes sense: `link_identify`, `channel` (confirms
 control: there is no packet type on air that the table would silently miss).
 
 Run: **all 42 scenes** of `crates/min-sim/scenarios/*.toml`, one run per scene
-(`--trace off`), 2026-10-12, tree `dac91e28`; 42 of 42 runs finished. The
-table and the grid below are this survey; the 2026-08-23 one (31 scenes, tree
-`3bbaff6`) is replaced.
+(`--trace off`), 2026-10-12; 42 of 42 runs finished. The
+table and the grid below are this survey; the 2026-08-23 one (31 scenes)
+is replaced.
 
 **A caveat on the strength of the evidence, so you need not infer it
 yourself.** One run per scene is enough to say "the mechanism IS EXECUTED" (one
@@ -424,9 +424,9 @@ text claimed that a scene for groups cannot be written.** It justified this with
 a grep that gave zero. The same grep today: `scenario_file.rs` has 9 mentions,
 `harness.rs` 20, `scenario.rs` 8 (positive control: `announce` in `harness.rs` =
 7, so the instrument also reads small live numbers). The zero was correct at the
-time of writing and went stale in `d4bdfa5`.
+time of writing and went stale on 2026-08-23.
 
-**Groups: closed** (`SIM-GROUP-SCENE`, `d4bdfa5`, 2026-08-23). Exactly two
+**Groups: closed** (`SIM-GROUP-SCENE`, 2026-08-23). Exactly two
 schedule actions were missing; they exist now: `group_create` and `group_send`
 (`scenario_file.rs:796,812`). The scene is `scenarios/group_air_cost.toml`, the
 gate and measurement are `tests/group_scene.rs`. The arm asserts that the path
@@ -444,8 +444,8 @@ a packet-level discriminator remains as a task.
 
 ### 3.7. Outside the simulator's scope: `spool-drain` and DEK unlock
 
-Added 2026-08-23 from the map of `spawn_blocking` calls (instrumentation
-`cda44f0`, dump under `MIN_BLOCKING_PROBE=1`). The map gave two zeros out of
+Added 2026-08-23 from the map of `spawn_blocking` calls (instrumentation,
+dump under `MIN_BLOCKING_PROBE=1`). The map gave two zeros out of
 seven `node.rs` sites; one of them is analysed here, the second, `stamp-pow`, is
 not executed because the scenes have no propagation path.
 
@@ -770,7 +770,7 @@ unreliable. Filed as `SIM-ANNOUNCE-LIMITER-WALLCLOCK`.
   `measured_rtt_survives_the_retry_path`). What stayed unmeasured is not the
   policy but its COST on a scene, and that is already `SIM-LONG-BODY-SCENE`, not
   a separate row.
-- ~~`SIM-GROUP-SCENE`~~ **CLOSED 2026-08-23** (`d4bdfa5`): scene
+- ~~`SIM-GROUP-SCENE`~~ **CLOSED 2026-08-23**: scene
   `group_air_cost.toml` + 2 tests (§3.6). The row was kept active here even after
   the fix, and the reconciliation against it created the task anew **twice**, the
   second time a day after its own closure. What remains is not the group but the

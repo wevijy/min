@@ -12,7 +12,7 @@
 //! allocations per round; an allocation-free variant would shrink the constant".
 //! The discriminator is an A/B of two transcriptions on one scene.
 //!
-//! # Measured: 3 runs × N=200, release, worktree at `ea368d0`
+//! # Measured: 3 runs × N=200, release, worktree of 2026-09-01
 //!
 //! - `validate_envelope_stamp` on 90 bytes of garbage, p50 = **3.021 / 3.031 /
 //!   3.019 ms** — the production code, not a transcription. The record's measurement (2.78 ms)

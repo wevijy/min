@@ -893,7 +893,7 @@ fn record_file_reference(
 /// or a partial one (the pull resumes after the segments it holds).
 ///
 /// Only if those bytes open under the key of the reference recorded now
-/// (security review of `7927f2602`): the pull verified them under the
+/// (security review): the pull verified them under the
 /// reference it read out of the spool, and the id is the sender's choice,
 /// so another reference may name it with another key. Bytes that do not
 /// open are removed, and the row pulls its own file from nothing.

@@ -15,7 +15,7 @@ import org.min.android.BuildConfig
  * .addressLen()`; the check of the production constant against the live `.so` is in
  * `AddressWidthFfiInstrumentedTest` (catches a stale `.so` on sideload).
  *
- * **Why this way.** Widening the address from 16 to 24 bytes (`A1b`, `90c656c`) was
+ * **Why this way.** Widening the address from 16 to 24 bytes (`A1b`) was
  * propagated across the Rust sites by the compiler, but five Kotlin sites stayed at 16 and
  * silently broke contact-QR scanning, invite-QR scanning, manual address entry,
  * adding a node, parsing `ble://` peer IDs and the verification screen. The compiler does not

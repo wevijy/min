@@ -45,7 +45,7 @@ const STAGE: Duration = Duration::from_secs(60);
 const WIRE_BPS: u64 = 20_000;
 
 /// TASK-362: ceiling of the scene's bytes from [`SEND_AT_MS`] on, announces
-/// and path responses excluded. Measured 2026-10-16 on `a7413bc6`: 18 887 B
+/// and path responses excluded. Measured 2026-10-16: 18 887 B
 /// on three runs. With the TASK-350 fix taken out the second copy and its
 /// ACK add 414 B (19 301 B on two runs); the margin is under that.
 ///

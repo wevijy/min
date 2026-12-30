@@ -273,7 +273,7 @@ pub const MAX_PART_RESENDS: u32 = MAX_RETRIES;
 ///
 /// Why a count and not the time fuse: the fuse counts silence WINDOWS, so
 /// the replay rate alone set the HMU count within its horizon. Measured
-/// before the cap (`tests/hmu_resend_cap.rs`, tree `f4e0349c`): 60 REQs per
+/// before the cap (`tests/hmu_resend_cap.rs`): 60 REQs per
 /// window alternating two `last_map_hash` values drew 6 000 HMUs, 1 998 000 B.
 pub const MAX_HMU_RESENDS: u32 = MAX_RETRIES;
 

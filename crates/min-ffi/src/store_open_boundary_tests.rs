@@ -59,7 +59,7 @@ const SELF_MARKER: &str = "mod store_open_boundary_tests";
 /// the same `state` lock a start takes.
 ///
 /// 2026-10-12, TASK-311: +2 without a new site. The count used to read
-/// `lib.rs` only, and `channels.rs` (TASK-164, `48d6079e`) had carried two
+/// `lib.rs` only, and `channels.rs` (TASK-164) had carried two
 /// sites past it since 2026-09-27: `hosted_row` and `card_of`. Both read
 /// (`channel_hosted_list`, `channel_discovered_list`) and write nothing,
 /// so no update can be lost. The loop mirrors hosted channels

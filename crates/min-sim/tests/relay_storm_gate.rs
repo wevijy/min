@@ -49,12 +49,12 @@
 //! # A7: how much of the ceiling is first contact (counterfactual, 2026-07-29)
 //!
 //! "The threshold is temporary" was checked, not asserted. The same point, the same 5 seeds,
-//! on `df16e0b` (A4 closed, no slim yet — the bundle-pull mechanism is already there,
+//! on the tree of 2026-07-29 (A4 closed, no slim yet — the bundle-pull mechanism is already there,
 //! only the slim is absent):
 //!
 //! | arm | frames per message | queue drops | delivery |
 //! |---|---|---|---|
-//! | before the slim (`df16e0b`) | **11..25** (median 16) | 0 | 0.000 |
+//! | before the slim | **11..25** (median 16) | 0 | 0.000 |
 //! | after A5+A6 | **36..219** (median 148) | 0..689 | 0.047 |
 //!
 //! So the WHOLE raised margin is first contact: the relay amplification itself did not
@@ -108,8 +108,8 @@
 //!
 //! | arm | frames per message | queue drops | delivery |
 //! |---|---|---|---|
-//! | before S4 (`90761b5`) | 33 [19..37] | 0 [0..4] | 0.053 |
-//! | S4 (`4c66309`)    | 28 [19..39] | 0 [0..0] | 0.040 |
+//! | before S4         | 33 [19..37] | 0 [0..4] | 0.053 |
+//! | S4                | 28 [19..39] | 0 [0..0] | 0.040 |
 //! | HEAD              | **40 [23..49]** | **0 [0..0]** | 0.067 |
 //!
 //! Both thresholds hold. A defect of the gate itself also surfaced: it read ONE
@@ -189,10 +189,10 @@ const FRAMES_PER_MESSAGE_CEILING: f64 = 60.0;
 /// with a broadcast of the 6.9 KB bundle); S2 removed that cause, and the zero was restored —
 /// the measurement then gave 0 on all five seeds.
 ///
-/// **Measurement of 2026-08-23 on a clean `52effae`, 25 runs in an isolated
+/// **Measurement of 2026-08-23 on a clean tree, 25 runs in an isolated
 /// worktree: 3 red out of 25, magnitudes 1, 2 and 6 frames.** Plus an independent
 /// observation of a neighbouring session — 14 frames on a tree with its own slice, and
-/// 2 failures out of 10 on the same `52effae`. So "the queue does not choke" is
+/// 2 failures out of 10 on the same clean tree. So "the queue does not choke" is
 /// not a property of the mechanism but luck of the seed: the gate turned red in about 12%
 /// of runs, reporting nothing about a regression.
 ///

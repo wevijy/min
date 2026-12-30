@@ -236,7 +236,7 @@ async fn loopback_delivers_lxmf_with_ideal_link() {
 
 // `TEST-SLEEP-W2` / `F12-CAPSTONE`: here stood
 // `loopback_delivers_lxmf_despite_lossy_link_with_resend` — an eternal `#[ignore]`
-// since P1b (`6f416c4`) removed the opportunistic 1-1 path.
+// since P1b removed the opportunistic 1-1 path.
 //
 // Deleted, not "rewritten someday": the test checked that a naive retry
 // at the TEST level ("the user presses send once more") carries plain LXMF over a

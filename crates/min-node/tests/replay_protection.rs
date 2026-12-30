@@ -4,7 +4,7 @@
 //! A captured replay = a byte-identical DataPacket sent twice. The first
 //! pass is allowed, the second is blocked BEFORE decrypt (by the HMAC-tag nonce).
 //!
-//! Under C-S2 SEC-3 (`498af31`) the Link-propagation arm accepts only an envelope,
+//! Under C-S2 SEC-3 the Link-propagation arm accepts only an envelope,
 //! and since `PKT-F18` the only live one is PQ `0xC0||ver=3||…`. Everything else
 //! under this prefix (legacy plain-batch, burned `ver=2`) is dropped.
 

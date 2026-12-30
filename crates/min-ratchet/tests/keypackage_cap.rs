@@ -10,7 +10,7 @@
 //! "a path exists" and "not blocked", so any peer that announced itself
 //! grows the node's memory with requests.
 //!
-//! Why the hole showed up exactly now: before `4e8e8bb` the singleton `Identity`
+//! Why the hole showed up exactly now: before 2026-08-07 the singleton `Identity`
 //! was carried off by `take()` on every successful join and recreated empty,
 //! so it worked as an accidental garbage collector. The copy instead of `take()` removed
 //! that side-effect GC, and the growth became truly unbounded.

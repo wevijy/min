@@ -24,7 +24,7 @@ const TYPO_SCENE: &str = "[trasnport]\nmode = \"on\"\n";
 
 /// Input 2 — **unsupported**: two IFAC segments. Not a single typo,
 /// the file parses in full, but asks for what the node cannot do
-/// (`Config::validate_ifac`, `3c56ab7`).
+/// (`Config::validate_ifac`).
 const UNSUPPORTED_SCENE: &str = r#"
 [interface.wlan0]
 mode = "full"

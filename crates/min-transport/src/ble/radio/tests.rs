@@ -77,7 +77,7 @@ async fn a_link_that_drains_slowly_loses_no_chunk() {
     assert_eq!(seen, (0..burst as u8).collect::<Vec<_>>());
 }
 
-/// Security review of `347ce775`: a link that frees one slot now and then
+/// Security review of a commit of 2026-12-06: a link that frees one slot now and then
 /// must not hold the others up. Peer A reads one chunk per 900 ms, inside
 /// the 1 s wait that commit allowed per chunk, so every chunk to A cost the
 /// shared pump most of a second and B's chunks trailed far behind. B's three

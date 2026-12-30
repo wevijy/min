@@ -567,8 +567,8 @@ async fn teardown(scene: Scene) {
 /// `PKT-F10d-G1-AUTOSYNC`, start leg: the client restarts knowing the node from
 /// disk, and the node is up but does not announce while we watch.
 ///
-/// Before the start trigger nothing synced here. Probe on `b5fb87fd`
-/// (2026-09-14), 30 s window: 3 of 3 runs with the path seeded on disk and 3 of
+/// Before the start trigger nothing synced here. Probe of
+/// 2026-09-14, 30 s window: 3 of 3 runs with the path seeded on disk and 3 of
 /// 3 after a real restart ended with no sync event and the mail still on the
 /// node, while a manual sync at 30 s pulled both envelopes. The client waited
 /// for the node's next periodic announce, 240 s by default.

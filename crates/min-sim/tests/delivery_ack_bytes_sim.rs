@@ -9,9 +9,8 @@
 //! clear (`min_sim::is_delivery_ack`), not by being B's ratchet frame.
 //!
 //! Before TASK-352 an ACK was a full ratchet message, LXMF under MLS under
-//! the Link: 363 B a text on this scene (11 frames, 3993 B, tree `d01a8517`).
-//! The burst scene sent 11 frames of 77 B (847 B) before ACKs were batched
-//! (tree `2c9e35b9`).
+//! the Link: 363 B a text on this scene (11 frames, 3993 B).
+//! The burst scene sent 11 frames of 77 B (847 B) before ACKs were batched.
 
 #![allow(clippy::print_stdout)]
 

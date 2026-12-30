@@ -661,7 +661,7 @@ const SCRIPT_LOST_REQS: [usize; 14] = [1, 2, 3, 4, 6, 9, 10, 11, 12, 15, 16, 17,
 ///
 /// The sender saw nothing new after the first REQ: every later part is a
 /// re-serve, so its fuse counted all of it as silence and fired on window 18
-/// (`f4e0349c`..`03982619`). What it could see is the REQ floor: [0, 1],
+/// (trees of 2026-09-19). What it could see is the REQ floor: [0, 1],
 /// then [1, 2] from window 9, then [2] from window 17. With the floor rise
 /// counted, the fuse re-arms on windows 9 and 17 and the transfer completes.
 ///

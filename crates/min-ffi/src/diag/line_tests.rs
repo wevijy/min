@@ -290,11 +290,11 @@ fn the_stand_lines_keep_what_the_stand_reads() {
         "{line}"
     );
     assert_eq!(
-        format_note(7, 'I', "app", "app 0.2.0 (20) build g6d04e3a4b", &tag).trim_end(),
-        "7 I app: app 0.2.0 (20) build g6d04e3a4b"
+        format_note(7, 'I', "app", "app 0.2.0 (20) build g0a1b2c3d4", &tag).trim_end(),
+        "7 I app: app 0.2.0 (20) build g0a1b2c3d4"
     );
     assert_eq!(
-        format_note(7, 'I', "app", "app 0.2.0 (20) build 6d04e3a4b", &tag).trim_end(),
-        "7 I app: app 0.2.0 (20) build @<6d04e3a4b>"
+        format_note(7, 'I', "app", "app 0.2.0 (20) build 0a1b2c3d4", &tag).trim_end(),
+        "7 I app: app 0.2.0 (20) build @<0a1b2c3d4>"
     );
 }

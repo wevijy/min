@@ -783,7 +783,7 @@ mod blocklist_snapshot_tests;
 
 /// `ROLE-CHANGE-FANOUT-NO-RESYNC`, the SENDING half.
 ///
-/// The receiving half (the queue of deferred commits, `a74d711`) taught
+/// The receiving half (the queue of deferred commits) taught
 /// a late member to unwind the chain WHEN the role reaches it. Here
 /// we measure whether it reaches it at all: the `min:role_change` broadcast was
 /// one-shot, a path miss = silent drop, and after the arm the node had nothing

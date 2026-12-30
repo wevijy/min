@@ -29,7 +29,7 @@
 //! × 4 = 64 field combinations), not by a sample of builders: a sample would miss
 //! the combination that no builder produces today but that will appear tomorrow.
 //!
-//! # What was found (2026-08-25, worktree at `8820459`)
+//! # What was found (2026-08-25)
 //!
 //! Rig: **8000** built frames of the neighbour, **595** parsed (7.44%) —
 //! `Data` 539 · `PreauthFragment` 55 · `Announce` 1. Control: **128**
@@ -81,7 +81,7 @@
 //! (`min-node/src/pq_link.rs:293` `frame_fragment`) would not have got through with a single
 //! fragment. ⚠️ **Reachability of this in production has NOT been measured by me**
 //! (UNCONFIRMED): PQ-Link has not been wired into production — a conclusion of someone else, frame
-//! `1570caf`. Exactly what is written above was measured — the behaviour of the pair
+//! of 2026-07-31. Exactly what is written above was measured — the behaviour of the pair
 //! `apply_outbound`/`apply_inbound`.
 //!
 //! Run the rig:

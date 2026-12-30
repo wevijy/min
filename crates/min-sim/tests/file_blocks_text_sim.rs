@@ -576,8 +576,8 @@ async fn a_text_is_not_held_behind_a_file() {
     );
 }
 
-/// TASK-737: the `tcp` arm's file alone before the lanes, measured at
-/// `400aa7173` (the scene has no loss: every seed gives it).
+/// TASK-737: the `tcp` arm's file alone before the lanes, measured on
+/// 2026-12-14 (the scene has no loss: every seed gives it).
 const FILE_ALONE_BEFORE_MS: u64 = 61_751;
 
 /// TASK-437 (c): the request for the pull's second segment is lost. Nothing

@@ -317,7 +317,7 @@ fn handshake_rtt_secs(lr_sent: tokio::time::Instant) -> f64 {
 /// of the simulator (`SIM-COVERAGE-MATRIX`), and the link RTT stayed unknown
 /// ALWAYS, which is why the Resource ARQ everywhere took the conservative
 /// `ASSUMED_RTT` constant instead of `2·RTT`. There are **six** initiator establish
-/// sites (the last one was added by `b1eaa8f`); a second copy of the inline would diverge
+/// sites (the last one was added on 2026-08-06); a second copy of the inline would diverge
 /// from the others silently, and the sixth — silently and unnoticed.
 ///
 /// The responder deliberately does not enter here: it receives the RTT from the incoming
@@ -712,8 +712,8 @@ pub async fn node_loop<T: Transport>(
 
     // PROD-ASYNC-BLOCKING-IO (boot carry): the boot-time bulk SQLite reads
     // (path-table warm-up + nonce-journal restore + group-session restore)
-    // move into ONE spawn_blocking with an owned Store move (the OPT-2 pattern,
-    // `df6296a`), otherwise they block the 2-worker mobile executor at node start
+    // move into ONE spawn_blocking with an owned Store move (the OPT-2
+    // pattern), otherwise they block the 2-worker mobile executor at node start
     // (not under the FFI lock ⇒ lesser, but the same class). Ownership of the
     // store is returned; the ephemeral on-open purge is a separate spawn_blocking
     // AFTER replay (the purge-after-replay order is preserved, see below).

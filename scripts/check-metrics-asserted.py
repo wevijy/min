@@ -24,7 +24,7 @@ see below — and then drifted by 28 counters before anyone ran it again
 
 **The struct's file is searched for, not given as a literal.** A literal already went stale here:
 the script was born 2026-08-23 with the path `crates/min-node/src/node.rs`; on 2026-08-26
-the declaration moved to `crates/min-node/src/node/metrics.rs` (`5a2fde3b`), and
+the declaration moved to `crates/min-node/src/node/metrics.rs`, and
 for 26 days the mode exited through its own safeguard, checking nothing
 (`METRICS-GUARD-READS-THE-WRONG-FILE`). The search is limited to the crates' `src` trees
 and requires the declaration at the start of a line: the test mirror

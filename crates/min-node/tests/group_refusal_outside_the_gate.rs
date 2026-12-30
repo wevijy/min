@@ -11,7 +11,7 @@
 //! that covers a by-reference proposal the node has simply not received yet,
 //! which is recoverable by construction (the proposal is on its way).
 //!
-//! The scene is the refuter's Q5 probe (round 3, `e4bd999e`) driven through
+//! The scene is the refuter's Q5 probe (round 3) driven through
 //! `GroupRegistry` instead of `min-ratchet` directly, so that what it measures
 //! is the node's behaviour and not openmls's.
 //!

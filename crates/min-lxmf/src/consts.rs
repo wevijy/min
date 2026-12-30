@@ -468,7 +468,7 @@ pub(crate) const MIN_MLS_APP_MSG_KEY: &str = "min:mls_app_msg";
 /// the sender's budget. The real ceiling is set by the MTU: a group app message on
 /// the wire = `plaintext + 412` B at `ORIGINATOR_WIRE_MAX` = 475 then, so
 /// text longer than ≈63 bytes already travelled as an oversized packet (measurement
-/// `09bd54b`; today's ceiling is pinned by `group_wire_size_gate.rs`).
+/// of 2026-08-06; today's ceiling is pinned by `group_wire_size_gate.rs`).
 /// Over TCP/BLE such a packet passes; on an RNS interface with MTU 500 it is lost.
 /// Cutting by Resource: the carry `GROUP-WIRE-RESOURCE-CUT`.
 pub const MAX_GROUP_MSG_BYTES: u64 = 65_536;

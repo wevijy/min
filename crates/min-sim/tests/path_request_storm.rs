@@ -16,7 +16,7 @@
 //! # PRE-REGISTRATION OF THE READING OF BOTH OUTCOMES
 //!
 //! Written BEFORE the first run (project rule: an agreement on the reading of
-//! both outcomes is not counted retroactively). Frame — worktree at `9b1a807`.
+//! both outcomes is not counted retroactively). Frame — worktree of 2026-09-03.
 //!
 //! ## Instrument
 //!
@@ -102,7 +102,7 @@
 //!
 //! | arm | originals | relays | amplification | `legit_near` | `legit_far` |
 //! |---|---|---|---|---|---|
-//! | baseline, 10 Hz (before the cure code, `f27317f`) | 405 | 3240 | **8.00** | 5/5 | 5/5 |
+//! | baseline, 10 Hz (before the cure code) | 405 | 3240 | **8.00** | 5/5 | 5/5 |
 //! | baseline, 20 Hz — the rate lever | 805 | 6440 | 8.00 | 5/5 | 5/5 |
 //! | **counterfactual** 10 Hz (threshold = `INFINITY`) | 405 | 3240 | **8.00** | 5/5 | 5/5 |
 //! | cure, 10 Hz | 405 | **56** | **0.14** | 5/5 | 5/5 |

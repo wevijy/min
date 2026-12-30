@@ -26,7 +26,7 @@
 # seven deliveries), `cost.bytes_per_delivered` (all transmitted bytes of the
 # run, announces included, over pair + group deliveries).
 #
-# --- MEASUREMENT 2026-10-16, tree bbdcde94, release, seeds 1-10 ---
+# --- MEASUREMENT 2026-10-16, release, seeds 1-10 ---
 # median [min..max] over 10 seeds, the run command above.
 #   pairs:  delivery 1.000 [0.983..1.000]   p50 4787 ms [3307..6079]
 #           p95 23.5 s [13.5..42.0]; undelivered pairs are silent (failed 0)
@@ -44,7 +44,7 @@
 # Welcome would miss every post — UNCONFIRMED: no per-member split was taken.
 #
 # --- MEASUREMENT 2026-10-16, release, seeds 1-10 (TASK-372/373) ---
-# before: tree edf50795 (start window of TASK-369, every node starts at t=0)
+# before: start window of TASK-369, every node starts at t=0
 #   pairs: delivery 1.000 [0.983..1.000], p95 32 s [14..48]
 #   group: delivery 0.821 [0.548..0.881], p95 67 s [2.5..143]
 #   25 089 B per delivered, collisions 54 [18..86] (0.4 %)
@@ -62,7 +62,7 @@
 # `answers_permanent` are on, the edges are BLE addresses (`edge_kind =
 # "ble"`, decision), and the BLE medium runs the field reassembler
 # (TASK-741). Bench `scenarios_gate::measure_scene_delivery`
-# (SCENE=life_concert SEEDS=30), the default arm, tree c77dcc95 plus TASK-742;
+# (SCENE=life_concert SEEDS=30), the default arm, tree with TASK-742;
 # pairs only, the group was not read:
 #   delivery 1.000 [q1 0.983 .. q3 1.000], min 0.967, max 1.000
 schema_version = 1

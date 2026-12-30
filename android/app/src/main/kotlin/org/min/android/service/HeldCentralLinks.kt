@@ -34,10 +34,10 @@ package org.min.android.service
  * window (stand, 2026-12-23). Whoever could fake this could as well connect and
  * disconnect, which ends the held link already; ingest still waits for a new proof.
  *
- * A disconnect always ends the held link (the radio calls [forget]): review of
- * `9dee951d`. The signs above come from anyone who can use the central's address,
+ * A disconnect always ends the held link (the radio calls [forget]): a review
+ * finding. The signs above come from anyone who can use the central's address,
  * so taking a disconnect as the second connection's would leave the address
- * `Authed` for whoever comes next, against the rule of `43aea393` (see
+ * `Authed` for whoever comes next, against the rule (see
  * `followBluetoothState`): no address reaches ingest again without a new challenge.
  * A probation that refuses ingest until a new proof buys nothing either: the
  * desktop central never re-handshakes a live link (`min-transport` `ble/central.rs`,

@@ -33,7 +33,7 @@
 //!   - ~~`[F12-capstone-flake-on-cold]`~~ — **lifted 2026-08-10**. The test was
 //!     `#[ignore]` because of a cold-start flake (~20% timeout rate), so as not to block
 //!     the milestone gate. The suspect `F12-TX-STALL-UNBOUNDED-AWAIT`
-//!     was closed (`e0bd06e`, a class-wide fix at six sites), and a measurement at HEAD
+//!     was closed (a class-wide fix at six sites), and a measurement at HEAD
 //!     gave **20 of 20 green**. The lifting threshold was ≤ 1/20, so `#[ignore]`
 //!     was removed, not "probably being fixed already". If the flake returns, open a line with a
 //!     NEW cause, not this one: the former belongs to a closed bug.

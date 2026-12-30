@@ -11,7 +11,7 @@
 //! S forwards the only announce of a fresh destination L.
 //!
 //! **Why it exists.** A refused announce used to be dropped. Measured
-//! 2026-09-14 on `93798565` with a temporary probe of this scene (flood for
+//! 2026-09-14 with a temporary probe of this scene (flood for
 //! 180 s, L at +30 s, N = 10): V acquired the path to L in 0 of 10 runs. With
 //! the hold, L waits behind at most [`FORGED_DESTINATIONS`] held forgeries
 //! (the hold keeps one copy per address) and is released one interval per

@@ -13,7 +13,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
 /**
- * TASK-641 (10, the rest), the security review of `263920230`: a received
+ * TASK-641 (10, the rest), the security review: a received
  * file keeps the type its sender stated (`min-lxmf` `mime_ok` takes any
  * `kind/sub`), so an app sent as `photo.jpg` with the APK type reaches every
  * way a file leaves Min with that type: "Open" (the provider's `getType`),

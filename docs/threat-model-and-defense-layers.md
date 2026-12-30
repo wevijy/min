@@ -18,7 +18,7 @@
 > calendar mentions and 1 mention of the beta were removed; to recount, run
 > `grep -ci 'month\|beta' docs/threat-model-and-defense-layers.md`,
 > and everything it finds today lives in this paragraph.
-> **Corrected on 2026-11-10** against the code at `c60c2bfd`: Min is no longer
+> **Corrected on 2026-11-10** against the code: Min is no longer
 > wire-compatible with Reticulum (24-byte addresses, suite tag `0x02` only,
 > `min_crypto::suite`), so **Layer 3 (a bridge to mainline) cannot be built**
 > and "we do not fork the wire format" is no longer true; the relay "auto
@@ -478,7 +478,7 @@ consequences, which we accept and name out loud:
    ✅ **Peer authentication is mutual since 2026-09-01** (`SEC-BLE-SYMMETRIC-AUTH`;
    the earlier edition of this item said "one direction only". That was
    true for the original Ed25519 challenge/response implementation
-   (`df84dfb`/`0787ac8`) and is now outdated). Both sides prove possession of
+   (2026-05-29) and is now outdated). Both sides prove possession of
    a key pair in one exchange — since `BLE-ANON-LINK` a **one-time** pair made
    for this connection (`crates/min-transport/src/ble/auth.rs`), so the proof
    says "the same party on both ends of this link", not "this identity":
@@ -596,7 +596,7 @@ spelled out in the operator's instructions, not chosen for them by default.
 measurable at this commit.** This paragraph describes a bare TCP connection,
 the default. (Corrected 2026-11-10: wrappers now exist — the `t1` TLS profile
 on OpenSSL, `crates/min-transport/src/tls.rs`, and the `n1` obfuscation
-profile, `obfs.rs`; `Cargo.lock` at `c60c2bfd` has 373 packages, `openssl`
+profile, `obfs.rs`; `Cargo.lock` of that date has 373 packages, `openssl`
 among them and still no `rustls`/`ring`/`native-tls`. A node link carrying
 `w=` uses a wrapper and does not start with `0x7E`.) On a bare connection
 the first byte is the constant `0x7E`
@@ -768,7 +768,7 @@ minutes each — 326 361 894 executions, no crash. The cryptographic
 constructions match references that share no code with the project
 (`crates/min-crypto/tests/kat_external.rs`: RFC 5869, the XChaCha20-Poly1305
 draft, python-rns). Production code had one `unsafe` site at the time of the
-audit, an `if_nametoindex` call; at `c60c2bfd` there are three — that call
+audit, an `if_nametoindex` call; as of 2026-11-10 there are three — that call
 and two `OwnedFd::from_raw_fd` for a file descriptor handed over the FFI
 (`min-ffi/src/api_files.rs`, `backup_stream.rs`). Recount:
 `rg -n 'unsafe \{' crates -g '*.rs'`.

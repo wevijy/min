@@ -94,7 +94,7 @@ class BluetoothStateFollowTest {
     }
 
     /**
-     * Security review of `43aea393`: [BleRadioManager.stop] does not clear
+     * Security review: [BleRadioManager.stop] does not clear
      * its challenge FSM, so a stopped radio started again let an address
      * authenticated before the Bluetooth cycle into ingest without a new
      * challenge. One instance lives one start/stop: OFF then ON spawns a

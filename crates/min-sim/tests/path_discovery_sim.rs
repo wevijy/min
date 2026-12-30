@@ -297,8 +297,8 @@ async fn a_relay_that_knows_the_path_keeps_the_request() {
     assert_eq!(seen.requests_sent, 1, "path requests on the air");
 }
 
-/// Path-response frames on a full mesh of 5 for one request before TASK-376
-/// (`74de6198`): the target answered the request and each relay's copy of it.
+/// Path-response frames on a full mesh of 5 for one request before TASK-376:
+/// the target answered the request and each relay's copy of it.
 const FULL_MESH_ANSWERS_BEFORE: u64 = 4;
 
 /// TASK-376 AC #2: answers on a full mesh are no more than before. The target

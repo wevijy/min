@@ -13,7 +13,7 @@ import org.min.android.store.ContactStore
 import org.min.android.ui.nfc.CardSource
 
 /**
- * TASK-396 follow-up (security review of `4168b265`): how an imported card
+ * TASK-396 follow-up (security review): how an imported card
  * reached us decides what it may write. The contact list feeds trust
  * elsewhere (the strangers filter of channel discovery), and a link —
  * pasted or opened as `min://intro` — can come from anyone, so it lands

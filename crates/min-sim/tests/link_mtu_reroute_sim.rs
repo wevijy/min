@@ -512,7 +512,7 @@ async fn a_pull_over_a_wire_that_stays_keeps_its_link() {
 
 /// TASK-701: the seeds of the `relay` shape on which the `moved` arm loses
 /// its Link at the drop instead of moving it (the relay holds no path for
-/// it), measured by the TASK-692 executor at `866355ff`.
+/// it), measured by the TASK-692 executor on 2026-12-10.
 ///
 /// TASK-738 (the wire serialises its packets) moved the set: over seeds
 /// 1..=16 the Link dies on 8, 10, 11 and 13, and seed 2 now moves it.
@@ -525,7 +525,7 @@ async fn a_pull_over_a_wire_that_stays_keeps_its_link() {
 /// relay is priced at 6169 B/s against `RATE_FAST` 6250, so the ceiling
 /// never rose again (the 1198-part pull sat at two parts a round for
 /// 190 s). The serialising wire put the round on that edge. With the cure
-/// (`b03c71078`: a whole round raises a ceiling a loss lowered) seed 11
+/// (a whole round raises a ceiling a loss lowered) seed 11
 /// took 98.0-112.5 s against bounds of 120.0-123.6 s, green in 5 of 5 runs,
 /// and is back in the set.
 ///

@@ -520,7 +520,7 @@ async fn every_packet_twice_does_not_multiply_the_transfer() {
 /// beside the wire carries none of them; before, the sender gave every part
 /// to the relay as well, and the transfer cost twice the wire.
 ///
-/// TASK-362: 2026-10-16 on `a7413bc6` the triangle put 40 666 parts on the air,
+/// TASK-362: 2026-10-16, the triangle put 40 666 parts on the air,
 /// as many as the wire alone; with Link traffic broadcast again (TASK-345 out)
 /// 81 332. Re-measure: `cargo nextest run -p min-sim
 /// --no-capture -E 'test(a_wire_beside_a_relay_does_not_multiply_the_transfer)'`.
@@ -582,8 +582,8 @@ async fn a_part_crosses_a_ring_by_one_arm() {
 }
 
 /// TASK-362: ceiling of the wire bytes per 10 000 bytes of file in the scene
-/// below, announces and path responses excluded. Measured 2026-10-16 on
-/// `a7413bc6`: 3 742 271 B for 3 158 073 B (11 850), the same on three runs.
+/// below, announces and path responses excluded. Measured 2026-10-16:
+/// 3 742 271 B for 3 158 073 B (11 850), the same on three runs.
 /// The margin (≈6 KB) is under the second Link and upgrade TASK-349 removed
 /// (≈17 KB).
 ///

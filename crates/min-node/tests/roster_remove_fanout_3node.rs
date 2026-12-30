@@ -19,8 +19,8 @@
 //!
 //! The discriminator of the fan-out is precisely Carol: she is neither owner nor removed.
 //!
-//! The Bob branch (`RosterRemovedSelf`) was meant as a regression guard, but at
-//! `4cbed88` it **also failed** — and this is a second, independent defect
+//! The Bob branch (`RosterRemovedSelf`) was meant as a regression guard, but on
+//! 2026-08-07 it **also failed** — and this is a second, independent defect
 //! (`ROSTER-REMOVE-A5-UNBOUND`). Measured on this same scenario: right after the peer's announce,
 //! its `path_table` entry is core-only, `is_pq_bound =
 //! false`,

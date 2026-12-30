@@ -49,7 +49,7 @@
 //! mechanism is reachable at all. The lossless arm (`line6-loss00`) was added as a counterfactual:
 //! it separates "zero due to losses" from "zero due to the chain itself".
 //!
-//! # Measurement 2026-09-02 (frame: worktree at `b383226`, separate target directory)
+//! # Measurement 2026-09-02 (frame: a worktree, separate target directory)
 //!
 //! Five arms, seeds 1..=5, denominator 25 = 5 invited × 5 seeds.
 //! The only lever of the chain is loss per hop; topology, group size,

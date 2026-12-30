@@ -88,7 +88,7 @@ class AnimatedGifTest {
 
     @Test
     fun a_header_naming_a_huge_screen_is_not_played() {
-        // Security review of f9b0aa68: the header of an untrusted GIF names
+        // Security review: the header of an untrusted GIF names
         // a 65535×65535 screen over 1×1 frames. Above the declared-area
         // ceiling no path decodes it as an animation; the bubble and the
         // viewer fall back to the still decoders, which sample by their caps.

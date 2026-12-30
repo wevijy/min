@@ -44,7 +44,7 @@ pub(super) fn prepare_outbox_row(
     use min_store::outbox::PayloadKind;
     // `OUTBOX-PAYLOAD-KIND`: the kind recorded by the author of the row decides, not the bytes.
     // The former sniffer (`payload[..ADDRESS_LEN] == dest_hash`, `parse_envelope_outer`) was fixed
-    // twice (`7c652fc`, `f6e318a`) — both times after a form it did not know had gone out as a
+    // twice (2026-07-15, 2026-07-17) — both times after a form it did not know had gone out as a
     // garbage packet in the broadcast. The match is exhaustive on purpose: a new kind will not
     // compile until it is separated here.
     let reason = match entry.payload_kind {

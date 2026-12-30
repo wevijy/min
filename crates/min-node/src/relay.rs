@@ -814,8 +814,8 @@ pub fn prepare_relayed_data_within(src: &DataPacket, max: usize) -> Option<DataP
         // here is RNS's `MTU - IFAC_MIN_SIZE` = 499 B.
         //
         // History: until 2026-09-02 the blocker was an unsegmented group
-        // meta (4040 B in one frame); the send half of segmentation removed it
-        // (`3f96fc1`). The remaining blocker was the 1-1 PQXDH/MLS handshake over a
+        // meta (4040 B in one frame); the send half of segmentation removed it.
+        // The remaining blocker was the 1-1 PQXDH/MLS handshake over a
         // Link (BUNDLE_REQUEST/RESPONSE_AND_KP/WELCOME, 988..2056 B on the
         // wire — the ML-KEM-1024 key alone, 1568 B, is three times the ceiling)
         // — the length layout and the history of the blocker are in

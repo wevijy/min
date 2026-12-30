@@ -70,8 +70,8 @@ const ACT_AT_MS: u64 = 50_000;
 const DELIVERY_SLACK_MS: u64 = 5 * LINK_LATENCY_MS;
 /// Gap between successive invitations of one group. `CreateGroup` with several
 /// newcomers lands their `kp_resp`s on the owner in the same virtual
-/// millisecond, and that order is not fixed: measured 2026-09-13 on
-/// `8bbae797`, 2 of 109 runs gave epoch 1 to the second newcomer, so the drop
+/// millisecond, and that order is not fixed: measured 2026-09-13,
+/// 2 of 109 runs gave epoch 1 to the second newcomer, so the drop
 /// hit a frame addressed to someone else. A quarter hop apart, epoch order is
 /// invitation order, and every `kp_resp` still leaves before the half-hop mark
 /// where the Welcome scenes arm the drop.
@@ -492,7 +492,7 @@ fn lost_commit_is_applied_after_the_retry() {
 /// was a map keyed by `group_id`, so of several Welcome retries in one group
 /// only the last one's `(welcome, commit, newcomer)` survived, and every
 /// burst-riding retry of that group was sent with it. Probe on the re-send
-/// (2026-09-13, `8bbae797`): every retry to newcomer 1 carried newcomer 2's
+/// (2026-09-13): every retry to newcomer 1 carried newcomer 2's
 /// Welcome with `target = 2` (64 of 64 over 32 runs, one tick each), and
 /// newcomer 1 never joined: 32 of 32 red. Keyed by `(group_id, target_epoch)`,
 /// the Welcome of epoch 1 has no Commit of its own epoch and goes out plain,
@@ -558,7 +558,7 @@ fn lost_first_welcome_among_two_newcomers_is_delivered_by_the_retry() {
 /// * red on a precondition or on the pre-retry checkpoint ⇒ the scene proves
 ///   nothing either way.
 ///
-/// **Measured 2026-09-13 on `8bbae797`: the first reading.** Red, "never got
+/// **Measured 2026-09-13: the first reading.** Red, "never got
 /// it", 222 Lxmf frames on the tick. Probe on the re-send: all 6 retries of the
 /// tick left as one burst of epoch 3's Welcome with epoch 2's Commit, so the
 /// early member got Commit(2) again instead of Commit(3). Keyed by

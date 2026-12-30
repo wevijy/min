@@ -5,7 +5,7 @@
 //! (`min-transport/tests/ifac_foreign_frames.rs`) showed that 6.93% of frames from a
 //! neighbour WITH an IFAC segment are parsed on a node WITHOUT the segment, and the question was
 //! which path then runs in the real `node_loop`. The foreign-segment gate
-//! (`IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES`, `d2ff9ff`) cut almost everything, but
+//! (`IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES`) cut almost everything, but
 //! **not everything**: the pre-auth marker branch stood ABOVE the gate and was its unconditional
 //! bypass for frames whose masked first byte matched `0xFF`
 //! (≈1 in 256, measured — 55 of 8000). Such frames went up as a

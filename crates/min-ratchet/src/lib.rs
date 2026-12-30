@@ -598,7 +598,7 @@ impl Identity {
     ///
     /// openmls deletes the claimed KeyPackage itself
     /// (`keys_for_welcome` → `delete_key_package`), but it does so in the
-    /// provider that received the join, and after `4e8e8bb` the join receives a
+    /// provider that received the join, and since 2026-08-07 the join receives a
     /// **copy**. In the singleton the consumed init-key therefore stays alive, and
     /// the natural GC, which the previous revision of the backlog implicitly relied on, has
     /// disappeared together with `take()`. We return it explicitly.

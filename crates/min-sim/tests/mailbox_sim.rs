@@ -318,7 +318,7 @@ async fn a_stamped_upload_proves_no_identity_to_the_storage_node() {
     );
 }
 
-/// TASK-617 point 1, the review of `477b73b19`: a storage node that admits
+/// TASK-617 point 1, the review: a storage node that admits
 /// uploaders by a list refuses the unnamed upload. Its answer must not make
 /// the sender name itself — otherwise any node could strip the anonymity a
 /// stamp pays for with one refusal. The refusal is the upload's failure,

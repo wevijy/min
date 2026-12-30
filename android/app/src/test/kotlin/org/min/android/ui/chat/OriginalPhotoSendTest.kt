@@ -87,7 +87,7 @@ class OriginalPhotoSendTest {
     }
 
     /**
-     * Review of 91f87675: the file path sends the picked file itself, EXIF
+     * Review: the file path sends the picked file itself, EXIF
      * and GPS included (`a_jpeg_imported_as_a_file_keeps_its_exif_gps` in
      * min-ffi), so a route chosen by size alone would send the original for a
      * shrunk choice over the cap. The shrunk choice goes as its own bytes

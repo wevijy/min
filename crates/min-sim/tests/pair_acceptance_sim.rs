@@ -2919,7 +2919,7 @@ fn two_writers_under_their_budgets_share_the_nodes_ceiling_over_windows() {
         assert_eq!(delivered, 8, "writer {w}'s members");
         assert_eq!(out.metrics[w as usize].opportunistic_dropped_expired, 0);
         // `KP-REQ-RETRY-DUPLICATES-IN-BUNDLE-WAIT`: retries must not crowd
-        // the wait. 216 were dropped here at `b01b94e9`; on the tree of the
+        // the wait. 216 were dropped here on 2026-10-04; on the tree of the
         // fix the writers' kp_req do not reach the wait at all
         // (`wait_queued` 0 with and without it), so this is a guard, and the
         // node test `a_kp_req_retried_while_part_b_is_pulled_waits_once`

@@ -6,8 +6,8 @@
 //! both `impl` blocks were already `pub`.
 //!
 //! **The field count is deliberately not given here.** It would live where nobody updates it
-//! together with the content: an earlier revision said "73" when there were 78 at `3cea073`, and
-//! 79 at `007361a`. Instead of a number, a distinguisher that re-takes it:
+//! together with the content: an earlier revision said "73" when there were 78 on 2026-08-31, and
+//! 79 on 2026-09-01. Instead of a number, a distinguisher that re-takes it:
 //!
 //! ```text
 //! awk '/^pub struct Metrics \{/,/^\}/'         src/node/metrics.rs | grep -c '^    pub '
@@ -583,7 +583,7 @@ pub struct Metrics {
     /// `QUEUE-2`: a mirror of [`Transport::dropped_frames`] — frames dropped by
     /// the transports on full queues, summed over the node's lifetime.
     ///
-    /// The counter existed in `min-transport` since `df5c3c2`, but **had no single consumer
+    /// The counter existed in `min-transport` since 2026-08-07, but **had no single consumer
     /// outside the crate**: `node_loop` did not ask for it, it did not get out, and it did not
     /// reach the sim reports. An instrument
     /// whose readings nobody takes gives no coverage.

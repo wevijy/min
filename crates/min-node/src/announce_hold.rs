@@ -5,7 +5,7 @@
 //! [`crate::announce_rate::IncomingPerSourceLimiter`] bounds how many announces
 //! one neighbour gets verified per window. A refused announce used to be
 //! dropped, so a flood through a shared neighbour cost a new destination its
-//! only announce: measured 2026-09-14 on `93798565`, one neighbour flooding at
+//! only announce: measured 2026-09-14, one neighbour flooding at
 //! 10/s, the path to a destination announced once through it was acquired in
 //! 0 of 10 runs. The refused announce is now held and released later, one at a
 //! time, into the same path an admitted announce takes.

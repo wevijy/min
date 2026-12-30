@@ -62,7 +62,7 @@ class StandLinesTest {
         StandLines.appStart()
         assertEquals(lines.toString(), 1, lines.size)
         assertTrue(lines.single(), Regex("""^app \S+ \(\d+\) build \S+$""").matches(lines.single()))
-        assertEquals("g6d04e3a4b", StandLines.buildWord("6d04e3a4b"))
+        assertEquals("g0a1b2c3d4", StandLines.buildWord("0a1b2c3d4"))
         assertEquals("unknown", StandLines.buildWord("unknown"))
         assertEquals("", StandLines.buildWord(""))
     }

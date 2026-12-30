@@ -15,7 +15,7 @@ import uniffi.min_ffi.BleEphemeralSignature
  * of the `UNCONFIRMED` half, NOT an approval.**
  *
  * ⚠️ The measurement below was taken BEFORE the fix `SEC-BLE-SYMMETRIC-AUTH` (5 of 5 links
- * of the attacker evicted the real peer's entry, HEAD `099252a` frame). The file itself
+ * of the attacker evicted the real peer's entry, HEAD of 2026-09-01). The file itself
  * calls the LIVE `BleChallengeStateMachine` via `peripheralOnChallenge`, and not
  * a frozen copy, so the first test below checks ONE round —
  * a contract that the fix of this same commit abolished (registration now

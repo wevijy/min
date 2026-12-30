@@ -59,7 +59,7 @@ fn enforcing_gate() -> PropagationGate {
 
 /// A garbage stream from an anonymous source buys no more than one burst of work.
 ///
-/// **BEFORE the fix** (`171852f`): 160 envelopes — 160 workblocks computed,
+/// **BEFORE the fix**: 160 envelopes — 160 workblocks computed,
 /// zero bucket refusals, because there was no bucket.
 /// **AFTER**: exactly `burst` workblocks, the rest rejected before the work.
 #[test]

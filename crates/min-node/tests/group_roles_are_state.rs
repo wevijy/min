@@ -1521,7 +1521,7 @@ fn r5_history(seed: u64, done: &mut [usize; R5_KINDS.len()], refused: &mut usize
     }
 }
 
-/// Was red under `#[ignore]` since `93ce984f`: the binding's address is not
+/// Was red under `#[ignore]` since 2026-09-14: the binding's address is not
 /// tied to its key, and the pin was the address alone, so it converged on
 /// Mallory's group. `GROUP-FABRICATED-IN-OWNERS-NAME` pins the signing key
 /// read off Alice's screen instead, and the GroupInfo signer here is

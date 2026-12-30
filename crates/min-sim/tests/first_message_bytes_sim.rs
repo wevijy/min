@@ -32,7 +32,7 @@ const SEND_AT_MS: u64 = 10_000;
 /// Virtual time the scene may take.
 const STAGE: Duration = Duration::from_secs(60);
 
-/// The scene's bytes before TASK-366, at `3dd2865c` (seed 1).
+/// The scene's bytes before TASK-366 (seed 1).
 const BYTES_BEFORE: u64 = 23_805;
 
 /// The two PQXDH halves the handshake no longer carries: bundle and response.

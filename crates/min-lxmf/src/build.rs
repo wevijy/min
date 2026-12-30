@@ -938,7 +938,7 @@ pub fn build_group_meta_frag(
 /// [`MAX_GROUP_MSG_BYTES`]: an invalid pair is not written here — but
 /// there is no silence any more: the caller in min-node checks the length before sending and
 /// returns an
-/// honest `Failed` (`09bd54b`). Cutting large payloads —
+/// honest `Failed`. Cutting large payloads —
 /// the carry `GROUP-WIRE-RESOURCE-CUT`.
 pub fn build_mls_app_msg(
     source: &PrivateIdentity,

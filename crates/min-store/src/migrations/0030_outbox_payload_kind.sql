@@ -2,7 +2,7 @@
 -- until now nothing said which. The replay dispatch (`process_outbox_row`)
 -- guessed from the bytes: empty, "starts with dest_hash" (raw LXMF for a
 -- Resource), "parses as a propagation envelope to this dest", else a
--- replayable DataPacket. That guess was patched twice (`7c652fc`, `f6e318a`),
+-- replayable DataPacket. That guess was patched twice (2026-07-15, 2026-07-17),
 -- both times after a form it did not know went out as a garbage broadcast.
 -- From v30 the writer records the kind and the dispatch matches on it.
 --

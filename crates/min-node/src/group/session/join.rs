@@ -348,7 +348,7 @@ impl GroupRegistry {
         // neither for memory nor for forward secrecy. openmls removes the consumed
         // KeyPackage itself, but in the provider that received the join — and the join
         // receives a **copy** (see `join_welcome_keeping_key`). In the singleton the
-        // entry therefore stayed forever: until `4e8e8bb` the `take()` carried it away,
+        // entry therefore stayed forever: until 2026-08-07 the `take()` carried it away,
         // so the cleanup was a side effect, and now it has to be done explicitly.
         //
         // The key goes whether we accept the group or reject it as foreign.

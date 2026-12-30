@@ -21,7 +21,7 @@
 # Read `e2e.delivery_ratio`, `e2e.p50_ms`/`e2e.p95_ms` (the tail is the
 # tunnel), `e2e.failed` vs `e2e.silent`, `cost.bytes_per_delivered`.
 #
-# --- MEASUREMENT 2026-10-16, tree bbdcde94, release, seeds 1-10 ---
+# --- MEASUREMENT 2026-10-16, release, seeds 1-10 ---
 # median [min..max] over 10 seeds, the run command above. Undelivered
 # messages are all silent (`e2e.failed` 0 in every arm).
 #   base (tunnels, announce 240 s):  delivery 0.333 [0.000..0.938]
@@ -34,7 +34,7 @@
 # measured the first contact, not the tunnels. That is no longer so (below).
 #
 # --- MEASUREMENT 2026-10-16, release, seeds 1-10 (TASK-372) ---
-# before: tree edf50795 (start window of TASK-369, every node starts at t=0)
+# before: start window of TASK-369, every node starts at t=0
 #   tunnels:          delivery 0.312 [0.000..0.708], p95 192 s [61..228]
 #   WITHOUT tunnels:  delivery 0.896 [0.604..1.000], p95 134 s [75..209]
 # after: `start_jitter_ms = 1000`
@@ -58,7 +58,7 @@
 # and 0.750 (the 10-seed one above, 0.323). Read the quartiles and the
 # upgrade timeouts (`pq.failed_timeout`, summed over seeds), not the median.
 # median [q1..q3], `--seeds 30 --jobs 2`:
-#   before (tree 5778f230), tunnels:   delivery 0.750 [0.281..0.802],
+#   before, tunnels:   delivery 0.750 [0.281..0.802],
 #       p95 168 s, silent 12, 26 178 B per delivered, pq timeouts 164
 #       (TASK-372 build: 0.583 [0.245..0.797], silent 20, timeouts 157)
 #   WITHOUT tunnels (TASK-372 build): delivery 0.958 [0.938..0.979],
@@ -75,7 +75,7 @@
 # path discovery through two relays (TASK-376).
 #
 # --- MEASUREMENT 2026-12-14, debug, seeds 1-30 (TASK-742) ---
-# On tree c77dcc95 the scene delivered 0 (30 seeds of 30, TASK-652 p.2):
+# The scene delivered 0 (30 seeds of 30, TASK-652 p.2):
 # since TASK-592 a node sends no personal announce and answers on no
 # permanent address unless the scene says so, and the numbers above were taken
 # before. Now `personal_announce`/`answers_permanent` are on, the edges are BLE

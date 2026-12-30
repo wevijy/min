@@ -308,7 +308,7 @@ impl Loss {
 }
 
 /// The ARQ half, statistically: 40% loss on every part and every REQ, 200
-/// seeds. Numbers are measured on the tree WITHOUT the cap (`ebf4e583`) and
+/// seeds. Numbers are measured on the tree WITHOUT the cap and
 /// pinned: the cap must reproduce them to the unit, because a cap that never
 /// binds leaves the whole transcript unchanged.
 #[test]
@@ -334,7 +334,7 @@ fn heavy_random_loss_stays_under_the_resend_cap() {
         max_serves < HONEST_STREAK_SERVES,
         "an honest part needed {max_serves} serves: the cap would bind honest traffic"
     );
-    // Measured on `ebf4e583` (no cap): 194 of 200 complete — the six others
+    // Measured without the cap: 194 of 200 complete — the six others
     // die of the RECEIVER's own fuse, cap or no cap — and the deepest honest
     // repeat is 12 serves of one part (11 re-serves), under the 17 the cap
     // allows. The margin is real but not wide at this loss rate.

@@ -75,7 +75,7 @@ fn a_member_off_the_air_is_counted_undelivered() {
 /// excluded; a broadcast counts once per neighbour that heard it. The lan
 /// variant converges whole and plays the same on every run.
 ///
-/// Measured 2026-10-16 on `a7413bc6`: creation (40..90 s) 251 648 B, three
+/// Measured 2026-10-16: creation (40..90 s) 251 648 B, three
 /// posts (90 s on) 13 437 B, no `ProofPacket` in either. Before TASK-351 every
 /// delivery was answered by a packet proof beside the LXMF one; with that
 /// proof put back the phases cost 258 205 B and 14 184 B.

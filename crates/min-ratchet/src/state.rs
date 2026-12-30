@@ -93,8 +93,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Snapshot, RatchetError> {
     // hundreds of gigabytes for `HashMap<Vec<u8>, Vec<u8>>`: the process dies of OOM
     // BEFORE the loop reaches truncation and returns an honest `Err`.
     //
-    // The same technique and the same class as the already-fixed `d33085b`
-    // (`ENTRY_MAP_REC_MIN_LEN` in `min-node/src/group/session.rs`): the minimal
+    // The same technique and the same class as the already-fixed
+    // `ENTRY_MAP_REC_MIN_LEN` in `min-node/src/group/session.rs`: the minimal
     // entry is two `u32` zero-length prefixes, that is 8 bytes, and more than
     // `bytes.len() / 8` entries physically cannot fit into the buffer.
     let mut map = HashMap::with_capacity(map_count.min(bytes.len() / MAP_REC_MIN_LEN));
@@ -169,7 +169,7 @@ mod tests {
 
     /// `WITH-CAPACITY-UNTRUSTED-N`: `map_count` is taken from the blob, and the blob
     /// is an at-rest snapshot, i.e. the same trust boundary as the already
-    /// fixed `d33085b`.
+    /// fixed `ENTRY_MAP_REC_MIN_LEN`.
     ///
     /// Without the bound, `HashMap::with_capacity(u32::MAX)` reserves hundreds of
     /// gigabytes for `(Vec<u8>, Vec<u8>)` and brings the process down by OOM BEFORE

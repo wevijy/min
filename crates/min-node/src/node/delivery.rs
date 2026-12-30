@@ -375,7 +375,7 @@ pub(super) async fn delivery_tick<T: Transport>(
             first_frame_on_session =
                 !row.has_retry_frame && matches!(store.outbox_retry_frame(row.id), Ok(Some(_)));
             // Here stood a `continue`, and it carried the row PAST the reschedule at the
-            // bottom (`f1e1932`, SIM-FIND-8). The consequence is not cosmetic: the only place
+            // bottom (SIM-FIND-8). The consequence is not cosmetic: the only place
             // that moves `next_attempt_at_ms` and `attempts` of an `in_flight` row is
             // `outbox_reschedule_unacked`, so a row on the re-encryption path stayed
             // "overdue" forever: EVERY delivery tick (10 s) took it and each time spun the
@@ -1113,7 +1113,7 @@ pub(super) fn apply_upload_verdict(
 /// would lie for an hour although the addressee returned to the network a minute ago: that
 /// is exactly what the "loss" looked like in the churn scenarios of the simulation.
 ///
-/// The same trick as SIM-FIND-9 applied to in-flight LRs (`d3905e9`), only for the message
+/// The same trick as SIM-FIND-9 applied to in-flight LRs, only for the message
 /// queue.
 ///
 /// `DELIVERY-REDRIVE-POLICY`: the breadth of the capture is a knob (`[outbox]

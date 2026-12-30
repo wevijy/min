@@ -377,7 +377,7 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
         "node.offline_seal_no_prekey",
         sum(|s| s.offline_seal_no_prekey),
     );
-    // `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY` (`f36d4f4`): the other four
+    // `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY` (2026-08-24): the other four
     // reasons for the offline arm's refusal. Until this commit the counter was exactly one, and
     // its zero read as "the arm did not refuse", although it could refuse
     // in four other ways.
