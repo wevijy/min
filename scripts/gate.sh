@@ -16,7 +16,7 @@
 #   scripts/gate.sh clippy   lint, warnings are errors
 #   scripts/gate.sh test     cargo nextest run --workspace + doctests
 #   scripts/gate.sh rust     all of the above plus RustSec advisories, in plan order   (default)
-#   scripts/gate.sh android  assembleDebug + unit tests + lintDebug
+#   scripts/gate.sh android  assembleDebug + unit tests + lintDebug + register ceiling + APK ABIs
 #   scripts/gate.sh advisories  cargo-deny: RustSec advisories against Cargo.lock
 #   scripts/gate.sh deny     cargo-deny: advisories/licenses/bans/sources
 #   scripts/gate.sh maven    CVE of the Android dependencies via OSV (from lock files)
@@ -329,7 +329,8 @@ android_gate() {
   ( cd "$TREE/android" && step "gradle assemble+test+lint" \
       ./gradlew --quiet assembleDebug testDebugUnitTest lintDebug ) &&
     step "compose register ceiling" \
-      python3 "$TREE/scripts/check-compose-registers.py"
+      python3 "$TREE/scripts/check-compose-registers.py" &&
+    step "apk abis" python3 "$TREE/scripts/check-apk-abis.py"
 }
 
 # The working tree as `git add -A` would commit it: tracked edits plus

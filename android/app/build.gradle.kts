@@ -146,6 +146,13 @@ android {
         // Format — `Owner=0,Admin=1,Member=2`; checked by `GroupRoleWireTest`.
         buildConfigField("String", "RUST_ROLE_WIRE_BYTES", "\"$rustRoleWireBytes\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Only the ABIs the core is built for (`scripts/build-android.sh`).
+        // Dependencies ship more, and a phone picks its folder without looking
+        // inside: a 32-bit one would install an app with no core in it.
+        // Guard: `scripts/check-apk-abis.py`.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
     }
 
     signingConfigs {
