@@ -40,7 +40,7 @@ The secret scan needs `gitleaks` installed; without it the gate fails.
 that every `mod X;` has its file **in the git index**, SPDX headers, one
 version everywhere, metrics no test reads, unseeded randomness in node code, unit tests of
 the scripts, license inventory, and a gitleaks scan of the staged diff. None of
-it compiles anything, so it takes seconds. The
+it compiles anything, so it takes under a minute. The
 module check exists because this project commits with explicit paths (the git
 index is shared by everyone working in the same tree), and `git commit -- <path>` will happily
 leave a newly created file untracked — a module declaration then builds fine

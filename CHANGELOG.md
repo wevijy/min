@@ -39,6 +39,7 @@ says what a user or a packager would care about; the rest is in `git log`.
 
 - A release is one APK per architecture, and the one for phones is 21 MB instead of 62: it no longer carries the emulator's half, and its libraries are compressed. A 32-bit phone, which Min does not support, is meant to refuse it at install.
 - The app's texts are plainer in both languages and call one thing by one name: a contact card, a node, a node that keeps messages, holding phones together.
+- The first screen says that your contacts see your name. It used to say that people nearby do, and they do not.
 
 ### Security
 
