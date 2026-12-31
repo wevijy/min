@@ -4,6 +4,8 @@ import contextlib
 import io
 import json
 import os
+import pathlib
+import re
 import socket
 import sys
 import tempfile
@@ -340,6 +342,61 @@ class Finger(unittest.TestCase):
         rc, out, _, shell = self.call(None, "tap", "Wi-Fi", way="app")
         self.assertEqual(rc, 1)
         shell.assert_not_called()
+
+
+class JournalTexts(unittest.TestCase):
+    """What a script looks for in a journal is what the program writes there: a
+    message that was reworded reads as "it did not happen"."""
+
+    # A quoted pattern a scene waits for or counts, or keeps in a name; the
+    # argument of a plain `grep -c` is a text, not an expression.
+    PATTERN = re.compile(r"(wait_jline \S+|jcount \S+ \S+|grep -c|^[A-Z]+=)[ ]?'([^'$]+)'", re.M)
+
+    def sought(self, text):
+        """The messages a script reads a journal with, each as the forms it may
+        have in the source: whole, and without the target and the fields."""
+        out, target = [], r"^(?:[EWI] )?(?:[a-z_]+(?:::[a-z_]+)*: )?"
+        for how, pattern in self.PATTERN.findall(text):
+            if how == "grep -c":
+                out.append((pattern, re.sub(target, "", pattern)))
+                continue
+            # `a|b`, but not `a (b|c)`: the group is cut off with what follows.
+            for part in pattern.split("|") if "(" not in pattern else [pattern]:
+                whole = re.split(r"\.\*|\\|[\[(]", part)[0].strip()
+                bare = re.sub(target + r"|\b\w+=.*$", "", whole).strip()
+                if whole:
+                    out.append((whole, bare) if len(bare) > 3 else (whole,))
+        return out
+
+    def written(self):
+        """The code of the node and the app without the lines that are comments."""
+        tree = pathlib.Path(__file__).resolve().parent.parent
+        files = [f for f in [*tree.glob("crates/*/src/**/*.rs"), *tree.glob("android/app/src/main/**/*.kt"),
+                             *tree.glob("android/app/src/debug/**/*.kt")] if not f.stem.endswith("tests")]
+        lines = [line for f in files for line in f.read_text(encoding="utf-8").split("\n")]
+        return "\n".join(s for s in lines if not s.lstrip().startswith(("//", "*", "/*")))
+
+    def test_every_message_a_script_reads_is_written_by_the_program(self):
+        folder, written, seen, gone = pathlib.Path(__file__).resolve().parent, self.written(), 0, []
+        for script in [*sorted((folder / "stand/scenes").glob("*.sh")), folder / "e2e_auto_iface.sh"]:
+            for forms in self.sought(script.read_text(encoding="utf-8")):
+                seen += 1
+                if not any(form in written for form in forms):
+                    gone.append((script.name, forms))
+        print(f"\njournal messages read by scripts: {seen}")
+        self.assertGreater(seen, 30, "the patterns are not read any more")
+        self.assertEqual(gone, [])
+
+    def test_a_message_that_is_gone_is_noticed(self):
+        old = """
+  jcount soak-crash $f 'TASK-303: lines that|a newer Min sealed were' eq 0
+  wait_jline A 'MSGR-NOTIFY: missed=|app_recv: received' "$m" 60
+A=$(grep -c 'peer connected (auto)' "$LOG_A" || true)
+CONNECTED='min_node::node: peer connected addr=Ble'
+"""
+        written = self.written()
+        self.assertEqual([any(form in written for form in forms) for forms in self.sought(old)],
+                         [False, True, False, True, False, True])
 
 
 if __name__ == "__main__":

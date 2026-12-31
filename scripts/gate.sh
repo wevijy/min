@@ -13,7 +13,7 @@
 #   scripts/gate.sh temp     sweep test debris out of the temp dir (instant)
 #   scripts/gate.sh secrets  gitleaks over the staged diff      (~0.1s)
 #   scripts/gate.sh history  gitleaks over the whole history    (~30s)
-#   scripts/gate.sh fast     fmt + mods + spdx + version + tasks + metrics + rng + scripts + licenses + secrets + test-weaken — compiles nothing, ~4s
+#   scripts/gate.sh fast     fmt + mods + spdx + version + tasks + metrics + rng + texts + scripts + licenses + secrets + test-weaken — compiles nothing, ~4s
 #   scripts/gate.sh clippy   lint, warnings are errors
 #   scripts/gate.sh test     cargo nextest run --workspace + doctests
 #   scripts/gate.sh quick    fast + RustSec advisories + clippy: `rust` without the tests
@@ -25,6 +25,7 @@
 #   scripts/gate.sh coverage zero cells of the coverage matrix against a live measurement
 #   scripts/gate.sh metrics  MetricsSnapshot counters that no test reads
 #   scripts/gate.sh rng      unseeded randomness in node-side code (TASK-767)
+#   scripts/gate.sh texts    printed texts without task numbers and other labels of ours
 #   scripts/gate.sh supply   deny + maven — the whole supply chain
 #   scripts/gate.sh all      rust, then android
 #   scripts/gate.sh tree-id  the id of the working tree a pass marker names
@@ -90,7 +91,7 @@ if [ -f "$TREE/.git" ]; then
     *)
       echo "gate: linked worktree with a foreign CARGO_TARGET_DIR" >&2
       echo "gate:   was ${CARGO_TARGET_DIR} — building there would link foreign" >&2
-      echo "gate:   test binaries (WAVE-SHARED-TARGET-CROSS-CONTAMINATION)" >&2
+      echo "gate:   test binaries" >&2
       export CARGO_TARGET_DIR="$TREE/target"
       echo "gate:   now $CARGO_TARGET_DIR" >&2
       ;;
@@ -288,6 +289,9 @@ metrics_asserted() { step "check-metrics-asserted" python3 "$TREE/scripts/check-
 # named exception (crypto, ids); a new unseeded draw would bring back the
 # spread between runs of one sim seed. A tree scan, ~1.5 s.
 node_rng() { step "check-node-rng" python3 "$TREE/scripts/check-node-rng.py"; }
+# TASK-944: a task number or a name of a plan item in what a program prints says
+# nothing to the person who reads it. All published sources, ~1.5 s.
+printed_text() { step "check-printed-text" python3 "$TREE/scripts/check-printed-text.py"; }
 # Staged diff only, warn-only (never fails): removed asserts or added skip
 # markers go to the near-miss log; blocking waits for a replay over history.
 # The script is internal process (export-ignore), so the public snapshot skips it.
@@ -398,7 +402,7 @@ if [ "$MODE" = tree-id ]; then tree_id; exit $?; fi
 TREE_AT_START="$(tree_id)" || { echo "gate: cannot compute the tree id" >&2; exit 2; }
 
 # Everything `rust` does short of running the tests.
-QUICK=(rust_fmt rust_mods spdx_check version_check tasks_check metrics_asserted node_rng scripts_tests licenses_check secrets_staged advisories_check rust_clippy)
+QUICK=(rust_fmt rust_mods spdx_check version_check tasks_check metrics_asserted node_rng printed_text scripts_tests licenses_check secrets_staged advisories_check rust_clippy)
 
 case "$MODE" in
   fmt)     rust_fmt ;;
@@ -411,7 +415,7 @@ case "$MODE" in
   temp)    temp_sweep ;;
   secrets) secrets_staged ;;
   history) secrets_history ;;
-  fast)    run_plan rust_fmt_staged rust_mods spdx_check version_check tasks_check metrics_asserted node_rng scripts_tests licenses_check secrets_staged test_weaken ;;
+  fast)    run_plan rust_fmt_staged rust_mods spdx_check version_check tasks_check metrics_asserted node_rng printed_text scripts_tests licenses_check secrets_staged test_weaken ;;
   clippy)  rust_clippy ;;
   test)    rust_test ;;
   quick)   run_plan "${QUICK[@]}" ;;
@@ -423,9 +427,10 @@ case "$MODE" in
   coverage) sim_coverage ;;
   metrics)  metrics_asserted ;;
   rng)      node_rng ;;
+  texts)    printed_text ;;
   supply)  run_plan cargo_deny maven_cve ;;
   all)     temp_sweep; run_plan "${QUICK[@]}" rust_test android_gate ;;
-  *) echo "usage: scripts/gate.sh {fmt|mods|spdx|version|tasks|scripts|licenses|temp|secrets|history|fast|quick|clippy|test|rust|android|advisories|deny|maven|supply|coverage|metrics|rng|all|tree-id}" >&2; exit 2 ;;
+  *) echo "usage: scripts/gate.sh {fmt|mods|spdx|version|tasks|scripts|licenses|temp|secrets|history|fast|quick|clippy|test|rust|android|advisories|deny|maven|supply|coverage|metrics|rng|texts|all|tree-id}" >&2; exit 2 ;;
 esac
 RC=$?
 

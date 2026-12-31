@@ -38,7 +38,8 @@ The secret scan needs `gitleaks` installed; without it the gate fails.
 
 `pre-commit` runs `scripts/gate.sh fast`: formatting of staged files, a check
 that every `mod X;` has its file **in the git index**, SPDX headers, one
-version everywhere, metrics no test reads, unseeded randomness in node code, unit tests of
+version everywhere, metrics no test reads, unseeded randomness in node code,
+task numbers and other internal names in what a program prints, unit tests of
 the scripts, license inventory, and a gitleaks scan of the staged diff. None of
 it compiles anything, so it takes under a minute. The
 module check exists because this project commits with explicit paths (the git
