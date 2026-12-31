@@ -264,8 +264,11 @@ cargo_deny() {
 # The fetch is a separate, forgiving call: a machine without network still
 # checks, against the database it fetched last, and the line below says the
 # verdict is about that copy. With no copy at all the check itself fails.
+# The offline check reads the crate sources, and a fresh clone has none yet;
+# with the sources in place `cargo fetch` does not touch the network.
 advisories_check() {
   need_cargo_deny || return $?
+  cargo fetch --quiet --locked --manifest-path "$MANIFEST" || return $?
   if ! cargo deny --manifest-path "$MANIFEST" fetch db >/dev/null 2>&1; then
     echo "gate: advisory database NOT refreshed (offline?) — checking against the local copy" >&2
   fi

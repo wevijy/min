@@ -15,6 +15,7 @@ import importlib.util
 import io
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _SPEC = importlib.util.spec_from_file_location(
     "licenses", Path(__file__).with_name("licenses.py")
@@ -157,6 +158,19 @@ class Notice(unittest.TestCase):
     def test_a_notice_without_a_list_is_red(self):
         problems = licenses.notice_drift("Min\n", self.META, self.ASSET)
         self.assertIn("[rust packages]", problems[0])
+
+
+class CargoCalls(unittest.TestCase):
+    def test_a_fresh_clone_may_fetch_but_only_what_the_lock_names(self):
+        done = mock.Mock(stdout='{"packages": []}')
+        with mock.patch.object(licenses.subprocess, "run", return_value=done) as run:
+            licenses.cargo_metadata("tree")
+            licenses.cargo_tree("tree", "normal")
+        calls = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(len(calls), 1 + len(licenses.ANDROID_TARGETS))
+        for argv in calls:
+            self.assertIn("--locked", argv)
+            self.assertNotIn("--offline", argv)
 
 
 class LiveTree(unittest.TestCase):

@@ -62,12 +62,20 @@ KINDS = ("app", "native", "rust", "maven")
 # ── inputs ────────────────────────────────────────────────────────────────
 
 
-def cargo_metadata(tree: str) -> dict[tuple[str, str], dict]:
-    """Every package of Cargo.lock, keyed by (name, version)."""
-    out = subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--locked", "--offline"],
-        cwd=tree, capture_output=True, text=True, check=True,
+def run_cargo(tree: str, *args: str) -> str:
+    """Stdout of a `--locked` cargo call; cargo itself says why it failed."""
+    return subprocess.run(
+        ["cargo", *args, "--locked"], cwd=tree, stdout=subprocess.PIPE, text=True, check=True,
     ).stdout
+
+
+def cargo_metadata(tree: str) -> dict[tuple[str, str], dict]:
+    """Every package of Cargo.lock, keyed by (name, version).
+
+    Not `--offline`: a fresh clone has no crate sources yet, and cargo fetches
+    what is missing. With the sources in place it does not touch the network.
+    """
+    out = run_cargo(tree, "metadata", "--format-version", "1")
     return {(p["name"], p["version"]): p for p in json.loads(out)["packages"]}
 
 
@@ -75,11 +83,8 @@ def cargo_tree(tree: str, edges: str) -> set[tuple[str, str]]:
     """(name, version) of the min-ffi graph over both Android targets."""
     found = set()
     for target in ANDROID_TARGETS:
-        out = subprocess.run(
-            ["cargo", "tree", "-p", FFI_CRATE, "--target", target, "-e", edges,
-             "--locked", "--offline", "--prefix", "none", "--no-dedupe", "-f", "{p}"],
-            cwd=tree, capture_output=True, text=True, check=True,
-        ).stdout
+        out = run_cargo(tree, "tree", "-p", FFI_CRATE, "--target", target, "-e", edges,
+                        "--prefix", "none", "--no-dedupe", "-f", "{p}")
         for line in out.splitlines():
             parts = line.split()
             if len(parts) >= 2:
