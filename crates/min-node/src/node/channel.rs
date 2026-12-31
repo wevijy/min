@@ -276,7 +276,7 @@ pub(super) async fn host<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     let refuse = |reason: String| {
-        warn!(%reason, "CHANNEL-S1: channel not hosted");
+        warn!(%reason, "channel not hosted");
         emit(events_tx, NodeEvent::ChannelHostRefused { reason });
     };
     let parsed = match crate::channel::card::verify_card(&card) {
@@ -294,7 +294,7 @@ pub(super) async fn host<T: Transport>(
     info!(
         channel = %hex::encode(dest.hash),
         card_bytes = card.len(),
-        "CHANNEL-S1: channel hosted"
+        "channel hosted"
     );
     let dest_hash = dest.hash;
     // A new card of a hosted channel keeps its posts, counters and members.
@@ -345,7 +345,7 @@ pub(super) async fn host<T: Transport>(
         },
     );
     if let Some(members) = rotated {
-        info!(channel = %hex::encode(dest_hash), "CHANNEL-S6: admin removed, key rotated");
+        info!(channel = %hex::encode(dest_hash), "channel: admin removed, key rotated");
         emit(
             events_tx,
             NodeEvent::ChannelKeyRotated {
@@ -415,7 +415,7 @@ pub(super) fn publish(
     state: &mut NodeLoopState,
 ) {
     let refuse = |reason: String| {
-        warn!(%reason, "CHANNEL-S2: post not published");
+        warn!(%reason, "channel: post not published");
         emit(
             events_tx,
             NodeEvent::ChannelPostRefused {
@@ -458,7 +458,7 @@ pub(super) fn publish(
         channel = %hex::encode(channel),
         seq,
         bytes = post.len(),
-        "CHANNEL-S2: post published"
+        "channel: post published"
     );
     emit(
         events_tx,
@@ -604,7 +604,7 @@ pub(super) fn archive(
     state: &mut NodeLoopState,
 ) {
     let fail = |reason: String| {
-        warn!(%reason, "CHANNEL-S3: post not archived");
+        warn!(%reason, "channel: post not archived");
         emit(
             events_tx,
             NodeEvent::ChannelArchiveFailed {
@@ -675,7 +675,7 @@ pub(super) async fn finish_archive<T: Transport>(
         Ok([stamp]) => *stamp,
         other => {
             let reason = format!("stamp work failed: {:?}", other.err());
-            warn!(%reason, "CHANNEL-S3: post not archived");
+            warn!(%reason, "channel: post not archived");
             emit(
                 events_tx,
                 NodeEvent::ChannelArchiveFailed {
@@ -797,7 +797,7 @@ pub(super) fn remove_member(
         return;
     };
     let event = if membership.remove(member, clock.unix_secs()) {
-        info!(channel = %hex::encode(channel), "CHANNEL-S5: member removed, key rotated");
+        info!(channel = %hex::encode(channel), "channel: member removed, key rotated");
         let members = membership.member_count();
         store_state(&channel, state);
         NodeEvent::ChannelKeyRotated {
@@ -864,7 +864,7 @@ async fn start<T: Transport>(
     info!(
         channel = %hex::encode(channel),
         link_id = %hex::encode(link_id),
-        "CHANNEL-S1: channel fetch → Link initiated"
+        "channel fetch → Link initiated"
     );
 }
 
@@ -983,7 +983,7 @@ pub(super) async fn on_link_proof<T: Transport>(
         attempts: 0,
     };
     state.channels.fetches.insert(link_id, fetch);
-    info!(link_id = %hex::encode(link_id), "CHANNEL-S1: Link up → request sent");
+    info!(link_id = %hex::encode(link_id), "channel: Link up → request sent");
 }
 
 /// A REQUEST on a Link. `true`: it was a card or posts request on a channel
@@ -1114,7 +1114,7 @@ pub(super) async fn on_resource<T: Transport>(
             let held_keys = keys.is_some();
             match refresh {
                 Some(refresh) if held_keys && bundle.as_ref().is_some_and(|b| b.lacks_key) => {
-                    info!(channel = %hex::encode(channel), "TASK-246: a post past our keys — asking for them again");
+                    info!(channel = %hex::encode(channel), "channel: a post past our keys — asking for them again");
                     let join_key = card.channel.to_bytes();
                     let purpose = Purpose::Join {
                         upload: crate::channel::member::build_join(&refresh.me, &channel, None),
@@ -1230,7 +1230,7 @@ pub(super) async fn on_tick<T: Transport>(
         if membership.rotation_due(now_s) {
             membership.rotate(now_s);
             rotated.push(*channel);
-            info!(channel = %hex::encode(channel), "CHANNEL-S5: planned key rotation");
+            info!(channel = %hex::encode(channel), "channel: planned key rotation");
             emit(
                 events_tx,
                 NodeEvent::ChannelKeyRotated {
@@ -1339,7 +1339,7 @@ fn store_hosted(channel: &[u8; ADDRESS_LEN], state: &NodeLoopState) {
         &hosted.card,
         &snapshot,
     ) {
-        warn!(channel = %hex::encode(channel), error = %e, "TASK-164: hosted channel not stored");
+        warn!(channel = %hex::encode(channel), error = %e, "hosted channel not stored");
     }
 }
 
@@ -1351,7 +1351,7 @@ fn store_state(channel: &[u8; ADDRESS_LEN], state: &NodeLoopState) {
     };
     let snapshot = crate::channel::state::encode(&hosted.last_seq, hosted.membership.as_ref());
     if let Err(e) = state.store.channel_hosted_set_state(channel, &snapshot) {
-        warn!(channel = %hex::encode(channel), error = %e, "TASK-164: channel state not stored");
+        warn!(channel = %hex::encode(channel), error = %e, "channel state not stored");
     }
 }
 
@@ -1366,7 +1366,7 @@ fn store_post(channel: &[u8; ADDRESS_LEN], post: &[u8], state: &NodeLoopState) {
             .store
             .channel_hosted_add_post(channel, post, &snapshot, MAX_POSTS_PER_CHANNEL)
     {
-        warn!(channel = %hex::encode(channel), error = %e, "TASK-164: channel post not stored");
+        warn!(channel = %hex::encode(channel), error = %e, "channel post not stored");
     }
 }
 
@@ -1377,7 +1377,7 @@ fn store_joined(channel: &[u8; ADDRESS_LEN], state: &NodeLoopState) {
     };
     let joined = Zeroizing::new(keys.concat());
     if let Err(e) = state.store.channel_joined_save(channel, &joined) {
-        warn!(channel = %hex::encode(channel), error = %e, "TASK-164: channel keys not stored");
+        warn!(channel = %hex::encode(channel), error = %e, "channel keys not stored");
     }
 }
 
@@ -1388,24 +1388,24 @@ pub(super) fn restore(events_tx: &Option<EventSink>, state: &mut NodeLoopState) 
     let hosted = match state.store.channel_hosted_list() {
         Ok(rows) => rows,
         Err(e) => {
-            warn!(error = %e, "TASK-164: hosted channels not read");
+            warn!(error = %e, "hosted channels not read");
             Vec::new()
         }
     };
     for row in hosted {
         let channel = row.channel;
         let Some(restored) = restore_hosted(row) else {
-            warn!(channel = %hex::encode(channel), "TASK-164: stored channel does not check out — skipped");
+            warn!(channel = %hex::encode(channel), "stored channel does not check out — skipped");
             continue;
         };
         if state.channels.hosted.len() >= MAX_HOSTED_CHANNELS {
-            warn!(channel = %hex::encode(channel), "TASK-164: hosted channel cap reached — skipped");
+            warn!(channel = %hex::encode(channel), "hosted channel cap reached — skipped");
             continue;
         }
         info!(
             channel = %hex::encode(channel),
             posts = restored.posts.len(),
-            "TASK-164: hosted channel restored"
+            "hosted channel restored"
         );
         state.channels.hosted.insert(channel, restored);
         emit(
@@ -1418,14 +1418,14 @@ pub(super) fn restore(events_tx: &Option<EventSink>, state: &mut NodeLoopState) 
     let joined = match state.store.channel_joined_list() {
         Ok(rows) => rows,
         Err(e) => {
-            warn!(error = %e, "TASK-164: joined channels not read");
+            warn!(error = %e, "joined channels not read");
             Vec::new()
         }
     };
     for row in joined {
         let chunks = row.keys.chunks_exact(crate::channel::card::CONTENT_KEY_LEN);
         if row.keys.is_empty() || !chunks.remainder().is_empty() {
-            warn!(channel = %hex::encode(row.channel), "TASK-164: stored channel keys do not check out — skipped");
+            warn!(channel = %hex::encode(row.channel), "stored channel keys do not check out — skipped");
             continue;
         }
         let keys = chunks
@@ -1439,13 +1439,13 @@ pub(super) fn restore(events_tx: &Option<EventSink>, state: &mut NodeLoopState) 
     let sketches = match state.store.channel_readers_list() {
         Ok(rows) => rows,
         Err(e) => {
-            warn!(error = %e, "TASK-164: reader sketches not read");
+            warn!(error = %e, "channel: reader sketches not read");
             Vec::new()
         }
     };
     for (channel, bytes) in sketches {
         let Some(sketch) = Sketch::decode(&bytes) else {
-            warn!(channel = %hex::encode(channel), "TASK-164: stored reader sketch does not parse — skipped");
+            warn!(channel = %hex::encode(channel), "channel: stored reader sketch does not parse — skipped");
             continue;
         };
         state.channels.readers.insert(channel, sketch);

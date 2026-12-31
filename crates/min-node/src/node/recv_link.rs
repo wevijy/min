@@ -129,7 +129,7 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
             info!(
                 link_id = %hex::encode(link_id),
                 peer = ?from,
-                "S6-A4c: PQ-Link established (responder)"
+                "PQ-Link established (responder)"
             );
             emit(
                 events_tx,
@@ -192,7 +192,7 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
             info!(
                 link_id = %hex::encode(link_id),
                 dest = %hex::encode(dest_hash),
-                "S6-A4c: PQ-Link established (initiator)"
+                "PQ-Link established (initiator)"
             );
             emit(
                 events_tx,
@@ -424,7 +424,7 @@ pub(super) async fn on_link_request<T: Transport>(
                     info!(
                         peer = %hex::encode(peer_dest),
                         link_id = %hex::encode(outcome.link_id),
-                        "A-S1 S3c: restore-LR match → resume waits for the upgrade (D6)"
+                        "restore-LR match → resume waits for the upgrade"
                     );
                 }
             }
@@ -527,7 +527,7 @@ pub(super) fn resume_restored_session(
             peer = %hex::encode(peer_dest),
             link_id = %hex::encode(link_id),
             kept = %hex::encode(ours),
-            "TASK-753: restore-Links crossed — the session stays on the lower one (ours)"
+            "restore-Links crossed — the session stays on the lower one (ours)"
         );
         return;
     }
@@ -571,7 +571,7 @@ pub(super) fn take_up_unbound_restore(
     info!(
         peer = %hex::encode(peer),
         link_id = %hex::encode(link_id),
-        "TASK-907: the peer's session is on its restore-Link, the kept one is silent"
+        "the peer's session is on its restore-Link, the kept one is silent"
     );
     bind_restored_session(peer, link_id, clock, events_tx, state);
 }
@@ -631,7 +631,7 @@ fn bind_restored_session(
             info!(
                 peer = %hex::encode(peer_dest),
                 link_id = %hex::encode(link_id),
-                "A-S1 S3c: restore-LR match → resumed after the upgrade (responder, no BUNDLE)"
+                "restore-LR match → resumed after the upgrade (responder, no BUNDLE)"
             );
         }
         Err(e) => warn!(error = %e, "restore_established (responder) failed"),

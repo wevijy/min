@@ -62,7 +62,7 @@ impl NodeApi {
         // heap buffer is zeroized on drop (the FFI-border plaintext DEK).
         let dek = Zeroizing::new(dek);
         let dek_arr = <[u8; 32]>::try_from(dek.as_slice())
-            .map_err(|_| FfiError::InvalidArgument("SEC-9 DEK must be exactly 32 bytes".into()))?;
+            .map_err(|_| FfiError::InvalidArgument("DEK must be exactly 32 bytes".into()))?;
         // First restore the FFI-side copy (sync), so that dek_copy()
         // returns Some.
         if let Ok(mut guard) = self.dek.lock() {

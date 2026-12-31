@@ -89,7 +89,8 @@ impl NodeApi {
             tracing::warn!(
                 error = ?e,
                 roster = %info.roster_id_hex,
-                "ONBOARD-3: join-request was not queued to the owner (roster written locally; the owner learns on the next join)",
+                "join-request was not queued to the owner (roster written locally; the owner \
+                 learns on the next join)",
             );
         }
         Ok(info)

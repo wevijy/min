@@ -56,12 +56,12 @@ pub(super) async fn on_put<T: Transport>(
         PutAnswer::Upload { next_segment } => info!(
             link_id = %hex::encode(link_id),
             next_segment,
-            "TASK-336: upload asked for its next segment"
+            "upload asked for its next segment"
         ),
         other => info!(
             link_id = %hex::encode(link_id),
             answer = ?other,
-            "TASK-336: upload answered"
+            "upload answered"
         ),
     }
     let (Some(role), Some(key)) = (
@@ -163,7 +163,7 @@ fn put_answer(
         Ok(PnReservation::Taken) => PutAnswer::Refused(PutRefusal::Taken),
         Ok(PnReservation::Full) => PutAnswer::Refused(PutRefusal::Full),
         Err(e) => {
-            warn!(error = %e, "TASK-336: upload not reserved");
+            warn!(error = %e, "upload not reserved");
             off
         }
     }
@@ -266,7 +266,7 @@ pub(super) async fn on_segment(
         warn!(
             link_id = %hex::encode(link_id),
             bytes = raw.len(),
-            "TASK-336: a Resource that is not the segment asked — refused"
+            "file upload: a Resource that is not the segment asked — refused"
         );
         return;
     };
@@ -290,7 +290,7 @@ pub(super) async fn on_segment(
                 .store
                 .pn_file_advance(&file_id, segment + 1, clock.unix_ms_i64());
             let completed = if last {
-                info!(file_id = %hex::encode(file_id), "TASK-336: upload whole — served from now");
+                info!(file_id = %hex::encode(file_id), "upload whole — served from now");
                 state.store.pn_file_complete(&file_id, clock.unix_ms_i64())
             } else {
                 Ok(())
@@ -300,7 +300,7 @@ pub(super) async fn on_segment(
         Ok(Written::Gap) => {
             warn!(
                 file_id = %hex::encode(file_id),
-                "TASK-336: partial upload shorter than its progress — starts over"
+                "partial upload shorter than its progress — starts over"
             );
             state
                 .store
@@ -310,17 +310,17 @@ pub(super) async fn on_segment(
             warn!(
                 file_id = %hex::encode(file_id),
                 segment,
-                "TASK-336: an uploaded segment of the wrong length — dropped"
+                "an uploaded segment of the wrong length — dropped"
             );
             Ok(())
         }
         Err(e) => {
-            warn!(error = %e, "TASK-336: uploaded segment not written");
+            warn!(error = %e, "uploaded segment not written");
             Ok(())
         }
     };
     if let Err(e) = result {
-        warn!(error = %e, "TASK-336: upload progress not recorded");
+        warn!(error = %e, "upload progress not recorded");
     }
 }
 

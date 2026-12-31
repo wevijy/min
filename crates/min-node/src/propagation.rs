@@ -893,7 +893,7 @@ pub fn ingest_propagation_envelope(
                 version = outer.version,
                 stamped = outer.stamp.is_some(),
                 cost = policy.stamp_cost,
-                "propagation ingest: envelope without a valid envelope stamp — drop (PKT-F10b)"
+                "propagation ingest: envelope without a valid envelope stamp — drop"
             );
             return IngestOutcome::Rejected(UploadReject::InvalidStamp);
         }
@@ -1012,7 +1012,7 @@ pub fn ingest_propagation_batch(
     for raw in messages {
         if enforce_stamps && !crate::stamp::validate_pn_stamp(raw, crate::stamp::MIN_ACCEPTED_COST)
         {
-            tracing::warn!("propagation ingest: invalid LXMF stamp-PoW — drop (SEC-2 enforce)");
+            tracing::warn!("propagation ingest: invalid LXMF stamp-PoW — drop");
             continue;
         }
         let parsed = match min_lxmf::parse(raw) {

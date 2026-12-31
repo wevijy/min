@@ -91,7 +91,7 @@ pub(super) async fn release_bundle_wait<T: Transport>(
     info!(
         dest = %hex::encode(peer),
         released,
-        "TASK-170: the peer seals now, waiting sends released"
+        "the peer seals now, waiting sends released"
     );
     true
 }
@@ -173,7 +173,7 @@ pub(super) fn wires_to_release(
                 dest = %hex::encode(peer),
                 group = %hex::encode(&group_id),
                 dropped = messages.len(),
-                "TASK-170: the group is gone, waiting messages dropped"
+                "the group is gone, waiting messages dropped"
             );
             continue;
         };
@@ -183,7 +183,7 @@ pub(super) fn wires_to_release(
                 dest = %hex::encode(peer),
                 group = %hex::encode(&group_id),
                 dropped = messages.len(),
-                "TASK-170: the peer is no longer a member, waiting messages dropped"
+                "the peer is no longer a member, waiting messages dropped"
             );
             continue;
         }
@@ -206,7 +206,7 @@ pub(super) fn wires_to_release(
                         dest = %hex::encode(peer),
                         error = %e,
                         dropped = count,
-                        "TASK-170: catch-up refused by its builder"
+                        "catch-up refused by its builder"
                     );
                 }
             }
@@ -234,7 +234,7 @@ pub(super) fn wait_for_bundle(
     if counter == WaitCounter::DroppedCap {
         warn!(
             dest_hash = %hex::encode(dest_hash),
-            "TASK-170: the bundle wait is full, send dropped"
+            "the bundle wait is full, send dropped"
         );
         return OpportunisticSend::Dropped;
     }
@@ -326,10 +326,7 @@ pub(super) async fn drive_bundle_wait<T: Transport>(
         if let Some(sink) = events_tx {
             sink.note_bundle_wait(crate::pair::wait::WaitCounter::DroppedTtl, dropped);
         }
-        warn!(
-            dropped,
-            "TASK-170: part B never came, waiting sends dropped"
-        );
+        warn!(dropped, "part B never came, waiting sends dropped");
     }
     let peers: Vec<_> = state.pairs.wait.peers().copied().collect();
     for peer in peers {

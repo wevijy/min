@@ -485,7 +485,7 @@ impl NodeApi {
                     }
                 });
                 if kept.is_none() {
-                    tracing::warn!("TASK-335: preview over the wire cap or empty, left off");
+                    tracing::warn!("preview over the wire cap or empty, left off");
                 }
                 kept
             });

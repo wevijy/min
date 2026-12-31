@@ -337,8 +337,7 @@ pub(crate) async fn handle_incoming_group_meta_pushing<T: Transport>(
             tracing::warn!(
                 source = %hex::encode(lxmf.source_hash),
                 len = reassembled.len(),
-                "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: assembled slices do not parse as LXMF \
-                    — drop"
+                "group: assembled slices do not parse as LXMF — drop"
             );
             return true;
         };
@@ -357,8 +356,7 @@ pub(crate) async fn handle_incoming_group_meta_pushing<T: Transport>(
         if min_lxmf::verify(&parsed, &sender_pub, &reassembled).is_err() {
             tracing::warn!(
                 source = %hex::encode(lxmf.source_hash),
-                "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: assembled slices failed verify — drop \
-                    (forgery/fragment corruption)"
+                "group: assembled slices failed verify — drop (forgery/fragment corruption)"
             );
             return true;
         }
@@ -406,7 +404,7 @@ pub(super) async fn send_group_nacks<T: Transport>(
             warn!(
                 carrier = %hex::encode(carrier),
                 count,
-                "TASK-220: no path to the carrier, lost group messages unnamed"
+                "no path to the carrier, lost group messages unnamed"
             );
             continue;
         };
@@ -415,7 +413,7 @@ pub(super) async fn send_group_nacks<T: Transport>(
             Ok(wire) => wire,
             Err(e) => {
                 note(NackCounter::Unnamed, count);
-                warn!(error = %e, count, "TASK-220: NACK refused by its builder");
+                warn!(error = %e, count, "group: NACK refused by its builder");
                 continue;
             }
         };
@@ -541,7 +539,7 @@ pub(super) async fn resend_on_group_nack<T: Transport>(
         peer = %hex::encode(peer),
         group = %hex::encode(&nack.group_id),
         resent,
-        "TASK-220: group messages a member could not open resent as a catch-up"
+        "group messages a member could not open resent as a catch-up"
     );
 }
 
@@ -785,7 +783,7 @@ pub(super) fn deliver_group_message(
     // the row its first copy left without one.
     if let Some(author) = author {
         if let Err(e) = store.group_inbox_resolve_author(group_id, sender_key, author) {
-            warn!(error = %e, "TASK-317: naming the earlier rows of a group sender failed");
+            warn!(error = %e, "naming the earlier rows of a group sender failed");
         }
     }
     match group_registry.sight_message(group_id, sender_key, msg_ts_ms, &body, now_ms) {
@@ -822,7 +820,7 @@ pub(super) fn deliver_group_message(
             );
         }
         Err(e) => {
-            warn!(error = %e, "F5 group_inbox_insert (incoming) failed; the event still goes")
+            warn!(error = %e, "group_inbox_insert (incoming) failed; the event still goes")
         }
     }
     emit(
@@ -867,7 +865,7 @@ pub(super) fn note_group_sender(
         Err(e) => warn!(
             group = %hex::encode(group_id),
             error = ?e,
-            "TASK-3: persisting the group confirmation failed",
+            "persisting the group confirmation failed",
         ),
     }
 }

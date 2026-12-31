@@ -297,7 +297,7 @@ impl GroupEntry {
             Err(rollback) => tracing::warn!(
                 group = %hex::encode(group_id),
                 error = ?rollback,
-                "TASK-276: session rollback after a failed save failed",
+                "group: session rollback after a failed save failed",
             ),
         }
         Err(e)

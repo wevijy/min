@@ -361,7 +361,7 @@ impl GroupRegistry {
                         tracing::debug!(freed, "kp-cap: KeyPackages released after join")
                     }
                     Err(e) => {
-                        tracing::warn!(error = ?e, "kp-cap: forget_welcome_keypackages failed")
+                        tracing::warn!(error = ?e, "group: forget_welcome_keypackages failed")
                     }
                 }
             }

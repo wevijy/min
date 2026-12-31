@@ -245,11 +245,11 @@ pub(super) async fn on_link_data<T: Transport>(
                     Ok(None) => break,
                     Err(e) if attempt < 2 => warn!(
                         error = %e, attempt,
-                        "A3b: bundle start_send collision, retry"
+                        "bundle start_send collision, retry"
                     ),
                     Err(e) => warn!(
                         error = %e,
-                        "A3b: bundle start_send failed"
+                        "bundle start_send failed"
                     ),
                 }
             }
@@ -263,7 +263,7 @@ pub(super) async fn on_link_data<T: Transport>(
                     info!(
                         link_id = %hex::encode(link_id),
                         bytes = wire.len(),
-                        "A3b: PQ-bundle answered via Resource"
+                        "PQ-bundle answered via Resource"
                     );
                 }
                 None => {
@@ -283,7 +283,7 @@ pub(super) async fn on_link_data<T: Transport>(
                 .remove(&(link_id, wanted, want.to_wire()));
             warn!(
                 link_id = %hex::encode(link_id),
-                "A3b: bundle request on a Link without Resource context, drop"
+                "bundle request on a Link without Resource context, drop"
             );
         }
     }
@@ -668,7 +668,7 @@ pub(super) async fn on_nonlink_data<T: Transport>(
                     source = %hex::encode(src),
                     ?held,
                     senders = state.holds.awaiting_sender_bundle.len(),
-                    "A5-HOLD: inbound NOT held — message LOST (this flow has no retry)"
+                    "inbound NOT held — message LOST (this flow has no retry)"
                 );
             }
         }
@@ -932,8 +932,8 @@ pub(super) async fn on_ratchet_data<T: Transport>(
             tracing::warn!(
                 link = %hex::encode(link_id),
                 misses,
-                "RATCHET-RX: identity binding asked for an address outside the snapshot — the \
-                    snapshot send is stale"
+                "identity binding asked for an address outside the snapshot — the snapshot send \
+                 is stale"
             );
         }
         // ANNOUNCE-A4 (responder side) /

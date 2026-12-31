@@ -738,7 +738,7 @@ async fn ask_again<T: Transport>(
         .note_path_request(addr, tokio::time::Instant::now());
     let request = PathRequest::new(addr, random_tag()).to_bytes();
     match transport.try_send_to(from, request).await {
-        Ok(()) => tracing::info!(?from, "TASK-894: the contact sought is nearby, asked again"),
+        Ok(()) => tracing::info!(?from, "the contact sought is nearby, asked again"),
         Err(e) => tracing::debug!(?from, error = %e, "TASK-894: path request not sent"),
     }
 }
@@ -771,14 +771,14 @@ async fn raise_again<T: Transport>(
         Ok(true) => {}
         Ok(false) => return,
         Err(e) => {
-            tracing::warn!(error = %e, "TASK-894: unanswered rows not read");
+            tracing::warn!(error = %e, "unanswered rows not read");
             return;
         }
     }
     tracing::info!(
         peer = %hex::encode(peer),
         link_id = %hex::encode(link_id),
-        "TASK-894: back on a new connection, no answer on the old one, session raised again"
+        "back on a new connection, no answer on the old one, session raised again"
     );
     super::ratchet_link::give_up_link(peer, link_id, me, transport, events_tx, state).await;
 }
@@ -827,7 +827,7 @@ fn check(
     round.hits.extend(hits.iter().copied());
     for peer in hits {
         if exchange.found.insert(peer) {
-            tracing::info!(?from, "TASK-593: a contact is next to this node");
+            tracing::info!(?from, "a contact is next to this node");
             emit(events_tx, NodeEvent::ContactNearby { peer, addr: from });
             came.push(peer);
         }
@@ -844,10 +844,7 @@ fn check(
     gone.sort_unstable();
     for peer in gone {
         exchange.found.remove(&peer);
-        tracing::info!(
-            ?from,
-            "TASK-854: a contact is no longer shown next to this node"
-        );
+        tracing::info!(?from, "a contact is no longer shown next to this node");
         emit(events_tx, NodeEvent::ContactNotNearby { peer, addr: from });
     }
     came

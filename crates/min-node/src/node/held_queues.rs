@@ -426,7 +426,7 @@ pub(super) async fn replay_held_inbound<T: Transport>(
         warn!(
             source = %hex::encode(peer),
             error = %e,
-            "A5-HOLD: held-inbound mirror not removed — restart will re-process them"
+            "held-inbound mirror not removed — restart will re-process them"
         );
     }
     if wires.is_empty() {
@@ -454,7 +454,7 @@ pub(super) async fn replay_held_inbound<T: Transport>(
         if lxmf.needs_bundle {
             warn!(
                 peer = %hex::encode(peer),
-                "A5: held item still not verified after binding — NOT accepted"
+                "held item still not verified after binding — NOT accepted"
             );
             continue;
         }
@@ -465,7 +465,7 @@ pub(super) async fn replay_held_inbound<T: Transport>(
         if lxmf.not_stored {
             warn!(
                 peer = %hex::encode(peer),
-                "TASK-499: released held message not stored — not shown"
+                "released held message not stored — not shown"
             );
             continue;
         }
@@ -521,7 +521,7 @@ pub(super) async fn replay_held_inbound<T: Transport>(
         peer = %hex::encode(peer),
         total,
         parsed,
-        "A5: held item parsed after binding"
+        "held item parsed after binding"
     );
     for held in released_pairs {
         recv_pair::take_carried_pair(
@@ -576,13 +576,13 @@ pub(super) async fn drive_held_inbound<T: Transport>(
             warn!(
                 source = %hex::encode(peer),
                 error = %e,
-                "A5-HOLD: stale inbound mirror not removed — restart will revive it"
+                "stale held-inbound mirror not removed — restart will revive it"
             );
         }
         warn!(
             source = %hex::encode(peer),
             dropped,
-            "A5-HOLD: sender's card never arrived — held item LOST"
+            "sender's card never arrived — held item LOST"
         );
     }
     // `senders()`/`expire()` return an OWNED `Vec`: the borrow of `state` lasts only for the
@@ -660,31 +660,28 @@ pub(super) fn mirror_held_send(
 pub(super) fn seal_held_mirror_to_self(me: &PrivateIdentity, store: &min_store::Store) {
     let sealed = store.blocked_send_seal_to_self(|dest, wire| {
         crate::spool::seal_held_send_to_self(me, dest, wire)
-            .inspect_err(|e| warn!(error = %e, "TASK-542: held send not sealed to self"))
+            .inspect_err(|e| warn!(error = %e, "held send not sealed to self"))
             .ok()
     });
     match sealed {
         Ok(0) => {}
-        Ok(n) => info!(n, "TASK-542: held-sends mirror sealed to self at the lock"),
+        Ok(n) => info!(n, "held-sends mirror sealed to self at the lock"),
         Err(e) => warn!(
             error = %e,
-            "TASK-542: held-sends mirror not sealed to self — a restart under the lock skips it"
+            "held-sends mirror not sealed to self — a restart under the lock skips it"
         ),
     }
     let sealed = store.held_inbound_seal_to_self(|sender, wire| {
         crate::spool::seal_held_inbound_to_self(me, sender, wire)
-            .inspect_err(|e| warn!(error = %e, "TASK-552: held inbound not sealed to self"))
+            .inspect_err(|e| warn!(error = %e, "held inbound not sealed to self"))
             .ok()
     });
     match sealed {
         Ok(0) => {}
-        Ok(n) => info!(
-            n,
-            "TASK-552: held-inbound mirror sealed to self at the lock"
-        ),
+        Ok(n) => info!(n, "held-inbound mirror sealed to self at the lock"),
         Err(e) => warn!(
             error = %e,
-            "TASK-552: held-inbound mirror not sealed to self — a restart under the lock skips it"
+            "held-inbound mirror not sealed to self — a restart under the lock skips it"
         ),
     }
 }
@@ -701,25 +698,22 @@ pub(super) fn seal_held_mirror_under_dek(
         store.blocked_send_seal_under_dek(|dest, sealed| open_held_row(me, dest, sealed));
     match resealed {
         Ok(0) => {}
-        Ok(n) => info!(n, why, "TASK-542: held-sends mirror resealed under the DEK"),
+        Ok(n) => info!(n, why, "held-sends mirror resealed under the DEK"),
         Err(e) => warn!(
             error = %e,
             why,
-            "TASK-542: held-sends mirror not resealed under the DEK — the next unlock tries again"
+            "held-sends mirror not resealed under the DEK — the next unlock tries again"
         ),
     }
     let resealed = store
         .held_inbound_seal_under_dek(|sender, sealed| open_held_inbound_row(me, sender, sealed));
     match resealed {
         Ok(0) => {}
-        Ok(n) => info!(
-            n,
-            why, "TASK-552: held-inbound mirror resealed under the DEK"
-        ),
+        Ok(n) => info!(n, why, "held-inbound mirror resealed under the DEK"),
         Err(e) => warn!(
             error = %e,
             why,
-            "TASK-552: held-inbound mirror not resealed under the DEK — the next unlock tries again"
+            "held-inbound mirror not resealed under the DEK — the next unlock tries again"
         ),
     }
 }
@@ -731,7 +725,9 @@ pub(super) fn open_held_inbound_row(
     sealed: &[u8],
 ) -> Option<Vec<u8>> {
     crate::spool::unseal_held_inbound(me, sender, sealed)
-        .inspect_err(|e| warn!(source = %hex::encode(sender), error = %e, "TASK-552: held inbound row does not open"))
+        .inspect_err(
+            |e| warn!(source = %hex::encode(sender), error = %e, "held inbound row does not open"),
+        )
         .ok()
 }
 
@@ -769,12 +765,12 @@ pub(super) fn take_up_held_mirror(
                 info!(
                     dest_hash = %hex::encode(q.peer),
                     n = merged.len(),
-                    "TASK-552: held sends a locked start left taken up at the unlock"
+                    "held sends a locked start left taken up at the unlock"
                 );
                 holds.blocked_sends.insert(q.peer, merged);
             }
         }
-        Err(e) => warn!(error = %e, "TASK-552: held-sends mirror not read at the unlock"),
+        Err(e) => warn!(error = %e, "held-sends mirror not read at the unlock"),
     }
     match store.held_inbound_load_all_with(|s, sealed| open_held_inbound_row(me, s, sealed)) {
         Ok(spooled) => {
@@ -800,17 +796,17 @@ pub(super) fn take_up_held_mirror(
                 if got < on_disk {
                     if let Err(e) = store.held_inbound_trim_sender(&q.peer, got) {
                         warn!(source = %hex::encode(q.peer), error = %e,
-                            "TASK-552: inbound mirror not truncated — RAM and disk diverged");
+                            "held-inbound mirror not truncated — RAM and disk diverged");
                     }
                 }
                 info!(
                     source = %hex::encode(q.peer),
                     got,
-                    "TASK-552: held inbound a locked start left taken up at the unlock"
+                    "held inbound a locked start left taken up at the unlock"
                 );
             }
         }
-        Err(e) => warn!(error = %e, "TASK-552: held-inbound mirror not read at the unlock"),
+        Err(e) => warn!(error = %e, "held-inbound mirror not read at the unlock"),
     }
 }
 
@@ -822,7 +818,9 @@ pub(super) fn open_held_row(
     sealed: &[u8],
 ) -> Option<Vec<u8>> {
     crate::spool::unseal_held_send(me, dest, sealed)
-        .inspect_err(|e| warn!(dest = %hex::encode(dest), error = %e, "TASK-542: held send row does not open"))
+        .inspect_err(
+            |e| warn!(dest = %hex::encode(dest), error = %e, "held send row does not open"),
+        )
         .ok()
 }
 
@@ -887,7 +885,8 @@ pub(super) fn restore_held_queues(
                     }
                     if let Err(e) = store.blocked_send_trim_peer(&q.peer, got) {
                         warn!(source = %hex::encode(q.peer), error = %e,
-                            "A5-HOLD: mirror not truncated to the ceiling — RAM and disk diverged");
+                            "held-sends mirror not truncated to the ceiling — RAM and disk \
+                             diverged");
                     }
                 }
                 if got == 0 {
@@ -903,11 +902,11 @@ pub(super) fn restore_held_queues(
             if wires > 0 || refused > 0 {
                 info!(
                     peers = blocked_sends.len(),
-                    wires, refused, "A5-HOLD: held sends survived a restart"
+                    wires, refused, "held sends survived a restart"
                 );
             }
         }
-        Err(e) => warn!(error = %e, "A5-HOLD: held-sends mirror not read"),
+        Err(e) => warn!(error = %e, "held-sends mirror not read"),
     }
     // TASK-552: so does an inbound row.
     match store.held_inbound_load_all_with(|s, sealed| open_held_inbound_row(me, s, sealed)) {
@@ -933,18 +932,15 @@ pub(super) fn restore_held_queues(
                     }
                     if let Err(e) = store.held_inbound_trim_sender(&q.peer, got) {
                         warn!(source = %hex::encode(q.peer), error = %e,
-                            "A5-HOLD: inbound mirror not truncated — RAM and disk diverged");
+                            "held-inbound mirror not truncated — RAM and disk diverged");
                     }
                 }
             }
             if restored > 0 || refused > 0 {
-                info!(
-                    restored,
-                    refused, "A5-HOLD: held inbound survived a restart"
-                );
+                info!(restored, refused, "held inbound survived a restart");
             }
         }
-        Err(e) => warn!(error = %e, "A5-HOLD: held-inbound mirror not read"),
+        Err(e) => warn!(error = %e, "held-inbound mirror not read"),
     }
 }
 
@@ -1001,8 +997,7 @@ pub(super) fn mirror_held_inbound(
         warn!(
             source = %hex::encode(sender),
             error = %e,
-            "A5-HOLD: held inbound not written to the durable mirror — survives the hold, but \
-                not a restart"
+            "held inbound not written to the durable mirror — survives the hold, but not a restart"
         );
     }
 }
@@ -1096,7 +1091,7 @@ pub(super) async fn drive_blocked_sends<T: Transport>(
             tracing::warn!(
                 dest_hash = %hex::encode(peer),
                 error = %e,
-                "A5-HOLD: held mirror not removed — restart will revive the queue"
+                "held mirror not removed — restart will revive the queue"
             );
         }
         if dropped > 0 {
@@ -1106,7 +1101,7 @@ pub(super) async fn drive_blocked_sends<T: Transport>(
             tracing::warn!(
                 dest_hash = %hex::encode(peer),
                 dropped,
-                "A5-HOLD: recipient's bundle never arrived — held sends LOST"
+                "recipient's bundle never arrived — held sends LOST"
             );
         }
     }
@@ -1142,7 +1137,7 @@ pub(super) async fn drive_blocked_sends<T: Transport>(
                         tracing::warn!(
                             dest_hash = %hex::encode(peer),
                             error = %e,
-                            "A5-HOLD: held mirror not removed — restart will revive the queue"
+                            "held mirror not removed — restart will revive the queue"
                         );
                     }
                     // The second release site, and before `A5-HOLD-NOT-DURABLE-ACROSS-RESTART` it
@@ -1189,7 +1184,7 @@ pub(super) async fn drive_blocked_sends<T: Transport>(
                         tracing::warn!(
                             dest_hash = %hex::encode(peer),
                             error = %e,
-                            "A5-HOLD: held mirror not removed — restart will revive the queue"
+                            "held mirror not removed — restart will revive the queue"
                         );
                     }
                     if !queued.is_empty() {
@@ -1199,7 +1194,7 @@ pub(super) async fn drive_blocked_sends<T: Transport>(
                         tracing::warn!(
                             dest_hash = %hex::encode(peer),
                             dropped = queued.len(),
-                            "QUEUE-1: path to the peer lost — held sends LOST"
+                            "path to the peer lost — held sends LOST"
                         );
                     }
                 }

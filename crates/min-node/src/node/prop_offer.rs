@@ -102,7 +102,7 @@ pub(super) async fn serve_offer_request<T: Transport>(
             warn!(
                 link_id = %hex::encode(link_id),
                 ?status,
-                "PROP-OFFER-WIRE: /offer refused — the asker is not a peer of this node"
+                "node sync: /offer refused — the asker is not a peer of this node"
             );
             throttle.record_reject(vi, now);
             count(events_tx, OfferCounter::Denied);
@@ -117,7 +117,7 @@ pub(super) async fn serve_offer_request<T: Transport>(
         Err(e) => {
             warn!(
                 link_id = %hex::encode(link_id), error = %e,
-                "PROP-OFFER-WIRE: /offer payload not decoded"
+                "node sync: /offer payload not decoded"
             );
             throttle.record_reject(vi, now);
             count(events_tx, OfferCounter::Denied);
@@ -151,14 +151,14 @@ pub(super) async fn serve_offer_request<T: Transport>(
 /// not earn.
 fn is_new_here(store: &min_store::Store, id: &[u8; TRANSIENT_ID_LEN]) -> bool {
     let in_queue = store.propagation_contains(id).unwrap_or_else(|e| {
-        warn!(error = %e, "PROP-OFFER-WIRE: queue unreadable — answering \"I have it\"");
+        warn!(error = %e, "node sync: queue unreadable — answering \"I have it\"");
         true
     });
     if in_queue {
         return false;
     }
     let seen = store.propagation_seen_contains(id).unwrap_or_else(|e| {
-        warn!(error = %e, "PROP-OFFER-WIRE: seen table unreadable — answering \"I have it\"");
+        warn!(error = %e, "node sync: seen table unreadable — answering \"I have it\"");
         true
     });
     !seen
@@ -252,7 +252,7 @@ pub(super) async fn on_peer_offer_response<T: Transport>(
             info!(
                 peer = %hex::encode(peer),
                 reason,
-                "PROP-OFFER-WIRE: the offer was not answered with a mask — round ends"
+                "node sync: the offer was not answered with a mask — round ends"
             );
             count(events_tx, OfferCounter::Refused);
             end_round_unreachable(peer, now_ms, events_tx, state);

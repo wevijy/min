@@ -351,7 +351,7 @@ pub fn relay_egress_noted(
             cause = ?verdict.1,
             last_push = ?power.last_push(),
             metered_today = ?power.metered_today(),
-            "TASK-648: relay egress changed"
+            "relay egress changed"
         );
     }
     verdict.0

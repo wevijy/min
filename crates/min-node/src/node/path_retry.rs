@@ -170,7 +170,7 @@ pub(super) async fn on_path_retry<T: Transport>(
             info!(
                 link_id = %hex::encode(link_id),
                 waited_s = st.response_wait.as_secs(),
-                "PKT-F10d G1: node accepted the Link but did not answer the request"
+                "node accepted the Link but did not answer the request"
             );
             // TASK-828: not a word on the Link since the request, not even to
             // a probe: the node no longer has it, and the next sync raises
@@ -277,7 +277,7 @@ pub(super) async fn on_path_retry<T: Transport>(
                 peer = %hex::encode(p.peer),
                 link_id = %hex::encode(link_id),
                 discarded_parts = ?discarded,
-                "A3b: PQ-bundle pull timeout"
+                "PQ-bundle pull timeout"
             );
             emit(
                 events_tx,
@@ -465,7 +465,7 @@ pub(super) async fn on_path_retry<T: Transport>(
                     Ok(recipient_pub) => {
                         info!(
                             dest = %hex::encode(prl.peer_dest_hash),
-                            "A-S1 S3c: restore-LR timeout → vanilla BUNDLE fallback"
+                            "restore-LR timeout → vanilla BUNDLE fallback"
                         );
                         initiate_ratchet_link(
                             prl.peer_dest_hash,

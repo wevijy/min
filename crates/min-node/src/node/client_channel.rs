@@ -71,7 +71,7 @@ pub(super) async fn open<T: Transport>(
             node = %hex::encode(node_dest),
             link_id = %hex::encode(link_id),
             leg = name,
-            "TASK-349: client leg rides the Link already raised to its node"
+            "client leg rides the Link already raised to its node"
         );
         return Ok(link_id);
     }
@@ -106,7 +106,7 @@ pub(super) async fn open<T: Transport>(
                 node = %hex::encode(node_dest),
                 link_id = %hex::encode(link_id),
                 leg = name,
-                "LINK-PQ-ALL-LEGS: client leg waits for its upgrade"
+                "client leg waits for its upgrade"
             );
             Ok(link_id)
         }
@@ -115,7 +115,7 @@ pub(super) async fn open<T: Transport>(
                 node = %hex::encode(node_dest),
                 ?reason,
                 leg = name,
-                "LINK-PQ-ALL-LEGS: no session — the leg does not leave this node"
+                "no session — the leg does not leave this node"
             );
             Err(reason)
         }
@@ -276,7 +276,7 @@ pub(super) fn note_failure(
             warn!(
                 link_id = %hex::encode(link_id),
                 ?reason,
-                "LINK-PQ-ALL-LEGS: sync leg closed without a post-quantum session"
+                "sync leg closed without a post-quantum session"
             );
             emit(
                 events_tx,
@@ -294,7 +294,7 @@ pub(super) fn note_failure(
                 link_id = %hex::encode(link_id),
                 ?reason,
                 %send_id,
-                "LINK-PQ-ALL-LEGS: upload leg closed without a post-quantum session"
+                "upload leg closed without a post-quantum session"
             );
             // `PKT-F9`: the attempt dies, the queue row does not — the next
             // tick tries again, and the envelope has not left this node.
@@ -316,7 +316,7 @@ pub(super) fn note_failure(
                 ?reason,
                 dest = %hex::encode(dest_hash),
                 tid = %hex::encode(&transient_id),
-                "LINK-PQ-DELIVERY-LEGS: delivery leg closed without a post-quantum session (envelope retained)"
+                "delivery leg closed without a post-quantum session (envelope retained)"
             );
             // §16.4 D4: without a pause the backlog tick would raise a new
             // attempt as soon as this one freed its slot. The recipient goes
@@ -339,7 +339,7 @@ pub(super) fn note_failure(
                 ?reason,
                 dest = %hex::encode(dest),
                 envelopes = envelopes.len(),
-                "TASK-170: carry leg to the storage node closed without a post-quantum session"
+                "carry leg to the storage node closed without a post-quantum session"
             );
             note_carry_lost(events_tx, envelopes.len());
         }
@@ -349,7 +349,7 @@ pub(super) fn note_failure(
                 ?reason,
                 member = %hex::encode(member),
                 peers = peers.len(),
-                "TASK-170: bundle-pull leg to a group member closed without a post-quantum session"
+                "bundle-pull leg to a group member closed without a post-quantum session"
             );
             // The next member in the source order may be asked at once.
             for peer in &peers {
@@ -368,7 +368,7 @@ pub(super) fn note_failure(
                 peer = %hex::encode(peer),
                 file_id = %hex::encode(file_id),
                 from_holder,
-                "TASK-333: file-pull leg closed without a post-quantum session"
+                "file-pull leg closed without a post-quantum session"
             );
             // The row stays downloading; the tick tries again after a
             // pause that doubles while the sender's Links keep failing.
@@ -380,7 +380,7 @@ pub(super) fn note_failure(
                 ?reason,
                 node = %hex::encode(node),
                 file_id = %hex::encode(file_id),
-                "TASK-336: file-put leg closed without a post-quantum session"
+                "file-put leg closed without a post-quantum session"
             );
             // The row stays pending; the tick tries again after a pause.
             state
@@ -393,7 +393,7 @@ pub(super) fn note_failure(
                 ?reason,
                 dest = %hex::encode(peer_dest),
                 restore = restore.is_some(),
-                "LINK-PQ-DELIVERY-LEGS: chat Link closed without a post-quantum session"
+                "chat Link closed without a post-quantum session"
             );
             // The vanilla attempt's `PendingInitiator` was never bound to a
             // Link (that happens on `Upgraded`), so nothing else would free
@@ -484,7 +484,7 @@ fn newer_stored_session(
                 dest = %hex::encode(peer_dest),
                 taken = rp.version,
                 stored = row.version,
-                "TASK-790: the session moved on since the restore began — resuming the stored one"
+                "the session moved on since the restore began — resuming the stored one"
             );
             RatchetResume {
                 blob: row.blob,
@@ -493,7 +493,7 @@ fn newer_stored_session(
         }
         Ok(_) => rp,
         Err(e) => {
-            warn!(error = %e, "TASK-790: mls_state unreadable at the resume — the request's snapshot");
+            warn!(error = %e, "mls_state unreadable at the resume — the request's snapshot");
             rp
         }
     }
@@ -547,7 +547,7 @@ pub(super) async fn start_chat<T: Transport>(
                 dest = %hex::encode(peer_dest),
                 link_id = %hex::encode(link_id),
                 kept = %hex::encode(theirs),
-                "TASK-753: restore-Links crossed — the session stays on the lower one (theirs)"
+                "restore-Links crossed — the session stays on the lower one (theirs)"
             );
             return;
         }
@@ -583,7 +583,7 @@ pub(super) async fn start_chat<T: Transport>(
                 info!(
                     dest = %hex::encode(peer_dest),
                     link_id = %hex::encode(link_id),
-                    "A-S1 S3c: Link upgraded → session resumed (initiator, no BUNDLE)"
+                    "Link upgraded → session resumed (initiator, no BUNDLE)"
                 );
             }
             Err(e) => {
@@ -628,7 +628,7 @@ pub(super) async fn start_chat<T: Transport>(
             info!(
                 dest = %hex::encode(peer_dest),
                 link_id = %hex::encode(link_id),
-                "A-S4c2: Link upgraded → BUNDLE_REQUEST sent"
+                "Link upgraded → BUNDLE_REQUEST sent"
             );
         }
         Err(e) => {
@@ -684,7 +684,7 @@ pub(super) async fn start_sync<T: Transport>(
         // and its own bundle is not pushed: the bundle is its name.
         info!(
             link_id = %hex::encode(link_id),
-            "TASK-594: sync leg upgraded under a throwaway identity → mailboxes asked"
+            "sync leg upgraded under a throwaway identity → mailboxes asked"
         );
         if let Some(sink) = events_tx {
             sink.note_unnamed_sync();
@@ -705,7 +705,7 @@ pub(super) async fn start_sync<T: Transport>(
     if send_sync_request(link_id, &req, transport, clock, state).await {
         info!(
             link_id = %hex::encode(link_id),
-            "LINK-PQ-ALL-LEGS: sync leg upgraded → mail list requested"
+            "sync leg upgraded → mail list requested"
         );
         emit(
             events_tx,
@@ -755,7 +755,7 @@ pub(super) async fn push_owed_bundle<T: Transport>(
     let held = state
         .store
         .own_bundle_pushed(&node)
-        .inspect_err(|e| warn!(error = %e, "TASK-827: pushed mark unreadable — pushing"))
+        .inspect_err(|e| warn!(error = %e, "pushed mark unreadable — pushing"))
         .ok()
         .flatten()
         .map(|mark| mark.spk);
@@ -794,14 +794,14 @@ pub(super) async fn push_owed_bundle<T: Transport>(
                 info!(
                     node = %hex::encode(node),
                     link_id = %hex::encode(link_id),
-                    "TASK-170: own bundle pushed onto the storage node"
+                    "own bundle pushed onto the storage node"
                 );
                 return;
             }
             Err(e) if attempt + 1 < CLIENT_SEND_ATTEMPTS => {
-                warn!(error = %e, attempt, "TASK-170: bundle push start_send collision, retry")
+                warn!(error = %e, attempt, "bundle push start_send collision, retry")
             }
-            Err(e) => warn!(error = %e, "TASK-170: bundle push start_send failed"),
+            Err(e) => warn!(error = %e, "bundle push start_send failed"),
         }
     }
 }
@@ -823,9 +823,9 @@ pub(super) fn on_own_bundle_proved(
     match state.store.own_bundle_pushed_set(&node, &mark) {
         Ok(()) => info!(
             node = %hex::encode(node),
-            "TASK-827: the storage node proved the own bundle"
+            "the storage node proved the own bundle"
         ),
-        Err(e) => warn!(error = %e, "TASK-827: pushed mark not written — next sync pushes again"),
+        Err(e) => warn!(error = %e, "pushed mark not written — next sync pushes again"),
     }
     true
 }
@@ -856,7 +856,7 @@ pub(super) async fn on_node_epoch<T: Transport>(
         Ok(Some(mark)) => mark,
         Ok(None) => return,
         Err(e) => {
-            warn!(error = %e, "TASK-827: pushed mark unreadable");
+            warn!(error = %e, "pushed mark unreadable");
             return;
         }
     };
@@ -868,16 +868,16 @@ pub(super) async fn on_node_epoch<T: Transport>(
                 ..mark
             };
             if let Err(e) = state.store.own_bundle_pushed_set(&node, &mark) {
-                warn!(error = %e, "TASK-827: epoch of the pushed mark not written");
+                warn!(error = %e, "epoch of the pushed mark not written");
             }
         }
         Some(_) => {
             info!(
                 node = %hex::encode(node),
-                "TASK-827: the storage node numbers afresh — its copy of the own bundle is gone"
+                "the storage node numbers afresh — its copy of the own bundle is gone"
             );
             if let Err(e) = state.store.own_bundle_pushed_forget(&node) {
-                warn!(error = %e, "TASK-827: void pushed mark not forgotten");
+                warn!(error = %e, "void pushed mark not forgotten");
             }
             // Only the named leg carries the bundle: on an unnamed one it
             // would name this client. That leg is `sync_link`.
@@ -907,7 +907,7 @@ async fn send_delivery<T: Transport>(
     ) else {
         warn!(
             tid = %hex::encode(&transient_id),
-            "LINK-PQ-DELIVERY-LEGS: Link gone after upgrade — envelope retained"
+            "Link gone after upgrade — envelope retained"
         );
         return;
     };
@@ -929,9 +929,9 @@ async fn send_delivery<T: Transport>(
             // The upgrade's own transfers are finished by now; exhaustiveness.
             Ok(None) => break,
             Err(e) if attempt + 1 < CLIENT_SEND_ATTEMPTS => {
-                warn!(error = %e, attempt, "P2-A.2: delivery start_send collision, retry")
+                warn!(error = %e, attempt, "delivery start_send collision, retry")
             }
-            Err(e) => warn!(error = %e, "P2-A.2: delivery start_send failed"),
+            Err(e) => warn!(error = %e, "delivery start_send failed"),
         }
     }
     match adv {
@@ -942,12 +942,12 @@ async fn send_delivery<T: Transport>(
                 dest = %hex::encode(dest_hash),
                 tid = %hex::encode(&transient_id),
                 link_id = %hex::encode(link_id),
-                "P2-A.2: delivery Link upgraded → Resource ADV sent (delete-on-proof)"
+                "delivery Link upgraded → Resource ADV sent (delete-on-proof)"
             );
         }
         None => warn!(
             tid = %hex::encode(&transient_id),
-            "P2-A.2: delivery resource init failed — envelope retained"
+            "delivery resource init failed — envelope retained"
         ),
     }
 }
@@ -1005,9 +1005,9 @@ async fn send_upload<T: Transport>(
             // serialize gate does not land here; the arm is exhaustiveness.
             Ok(None) => break,
             Err(e) if attempt + 1 < CLIENT_SEND_ATTEMPTS => {
-                warn!(error = %e, attempt, "LINK-PQ-ALL-LEGS: upload start collision, retry")
+                warn!(error = %e, attempt, "upload start collision, retry")
             }
-            Err(e) => warn!(error = %e, "LINK-PQ-ALL-LEGS: upload start failed"),
+            Err(e) => warn!(error = %e, "upload start failed"),
         }
     }
     match adv {
@@ -1034,7 +1034,7 @@ async fn send_upload<T: Transport>(
                 %send_id,
                 link_id = %hex::encode(link_id),
                 bytes = envelope.len(),
-                "LINK-PQ-ALL-LEGS: upload leg upgraded → Resource ADV sent"
+                "upload leg upgraded → Resource ADV sent"
             );
         }
         None => fail_upload_attempt(

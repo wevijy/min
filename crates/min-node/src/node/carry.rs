@@ -181,7 +181,7 @@ pub(super) async fn carry_via_node<T: Transport>(
         warn!(
             announced = cost,
             max = crate::config::MAX_ACCEPTED_STAMP_COST,
-            "TASK-170: the storage node asks a stamp above the cap, envelopes not carried"
+            "the storage node asks a stamp above the cap, envelopes not carried"
         );
         client_channel::note_carry_lost(events_tx, held);
         note_direct_leg_lost(state, &dest, &report);
@@ -260,7 +260,7 @@ pub(super) async fn finish_carry<T: Transport>(
             }
         }
         other => {
-            warn!(outcome = ?other.err(), "TASK-170: carry stamp work failed");
+            warn!(outcome = ?other.err(), "carry stamp work failed");
             client_channel::note_carry_lost(events_tx, carry.bodies.len());
             note_direct_leg_lost(state, &carry.dest, &carry.report);
             return report_parked(events_tx, carry.dest, carry.report, false);
@@ -316,7 +316,7 @@ async fn open_carry<T: Transport>(
             dest = %hex::encode(dest),
             node = %hex::encode(node_hash),
             ?reason,
-            "TASK-170: no post-quantum Link to the storage node, envelopes not carried"
+            "no post-quantum Link to the storage node, envelopes not carried"
         );
         client_channel::note_carry_lost(events_tx, carried);
         note_direct_leg_lost(state, &dest, &report);
@@ -405,7 +405,7 @@ fn report_parked(
         dest = %hex::encode(peer),
         copies = copies.len(),
         on_node,
-        "TASK-245: group copies to a member with no life parked on a storage node"
+        "group copies to a member with no life parked on a storage node"
     );
     let status = if on_node {
         crate::events::GroupCopy::OnNode
@@ -486,7 +486,7 @@ pub(super) fn park_envelopes(
                 wire,
                 false,
             )
-            .map_err(|e| warn!(error = %e, "TASK-245: parked copy not sealed"))
+            .map_err(|e| warn!(error = %e, "parked copy not sealed"))
             .ok()
         })
         .collect()

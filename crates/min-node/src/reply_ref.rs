@@ -54,7 +54,7 @@ pub fn incoming_quote(
     };
     let local = of_incoming(target);
     let quote = store.reply_target_text(peer, local).unwrap_or_else(|e| {
-        warn!(error = %e, "TASK-433: reply target unreadable");
+        warn!(error = %e, "reply target unreadable");
         None
     });
     (Some(local), quote)

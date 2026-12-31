@@ -290,7 +290,7 @@ impl ResourceLinkState {
             tracing::warn!(
                 len = part.len(),
                 sdu = self.sdu,
-                "resource part longer than SDU — dropped (INBOUND-MTU-UNENFORCED)"
+                "resource part longer than SDU — dropped"
             );
             return;
         }

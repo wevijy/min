@@ -114,10 +114,7 @@ pub(super) async fn on_path_request<T: Transport>(
             match transport.send_to(from, raw).await {
                 Ok(()) => {
                     state.announce.announce_limiter.record_sent(now_pr, bytes);
-                    tracing::info!(
-                        ?from,
-                        "TASK-657: PathRequest for the visible address → answered"
-                    );
+                    tracing::info!(?from, "PathRequest for the visible address → answered");
                 }
                 Err(e) => {
                     tracing::debug!(?from, error = %e, "TASK-657: visible path answer send failed")

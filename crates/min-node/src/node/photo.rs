@@ -333,7 +333,7 @@ pub(super) async fn pull_due<T: Transport>(clock: Clock, transport: &T, state: &
                 at: now,
             },
         );
-        info!(peer = %hex::encode(peer), ?size, "TASK-402: contact photo asked");
+        info!(peer = %hex::encode(peer), ?size, "contact photo asked");
     }
 }
 
@@ -394,11 +394,11 @@ pub(super) async fn serve<T: Transport>(
             Ok(Some((ctx, payload))) => {
                 let pkt = DataPacket::new_for_link(link_id, payload, ctx);
                 transport.broadcast(pkt.to_bytes()).await;
-                info!(peer = %hex::encode(peer), ?size, bytes = wire.len(), "TASK-402: photo served");
+                info!(peer = %hex::encode(peer), ?size, bytes = wire.len(), "photo served");
                 return;
             }
             Ok(None) => return,
-            Err(e) => warn!(error = %e, "TASK-402: photo start_send failed"),
+            Err(e) => warn!(error = %e, "photo start_send failed"),
         }
     }
 }
@@ -421,7 +421,7 @@ pub(super) fn on_answer(
     }
     if photo.is_empty() || photo.len() > MAX_PHOTO_BYTES || photo_version(photo).hash != asked.hash
     {
-        warn!(peer = %hex::encode(asked.peer), "TASK-402: photo does not match its version — dropped");
+        warn!(peer = %hex::encode(asked.peer), "photo does not match its version — dropped");
         return;
     }
     state.photos.held.insert(asked.peer, asked.hash);
@@ -433,7 +433,7 @@ pub(super) fn on_answer(
     {
         state.photos.wanted.remove(&asked.peer);
     }
-    info!(peer = %hex::encode(asked.peer), bytes = photo.len(), "TASK-402: contact photo arrived");
+    info!(peer = %hex::encode(asked.peer), bytes = photo.len(), "contact photo arrived");
     emit(
         events_tx,
         NodeEvent::ContactPhoto {
@@ -451,12 +451,12 @@ fn on_large(asked: Asked, photo: &[u8], events_tx: &Option<EventSink>, state: &m
         || photo.len() > asked.size.ceiling()
         || photos.held.get(&asked.peer) != Some(&asked.hash)
     {
-        warn!(peer = %hex::encode(asked.peer), "TASK-830: large photo of no held version — dropped");
+        warn!(peer = %hex::encode(asked.peer), "large photo of no held version — dropped");
         return;
     }
     photos.large_held.insert(asked.peer, asked.hash);
     photos.large_wanted.remove(&asked.peer);
-    info!(peer = %hex::encode(asked.peer), bytes = photo.len(), "TASK-830: contact large photo arrived");
+    info!(peer = %hex::encode(asked.peer), bytes = photo.len(), "contact large photo arrived");
     emit(
         events_tx,
         NodeEvent::ContactPhotoLarge {

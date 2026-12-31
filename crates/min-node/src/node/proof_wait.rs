@@ -150,7 +150,7 @@ pub(super) async fn drive_proof_wait<T: Transport>(
         warn!(
             dest = %hex::encode(stale.peer),
             waiting = stale.resend.len(),
-            "TASK-170: the peer's SPK is stale, part B is pulled from the peer"
+            "the peer's SPK is stale, part B is pulled from the peer"
         );
         // TASK-921: the rows owed to it go now, and wait for part B.
         if stale.service {
@@ -188,7 +188,7 @@ pub(super) async fn drive_proof_wait<T: Transport>(
             resend = dead.resend.len(),
             lost = dead.lost,
             service = dead.service,
-            "TASK-170: the pair is dead, dropped; its messages go again"
+            "the pair is dead, dropped; its messages go again"
         );
         for taken in &dead.taken {
             debug!(

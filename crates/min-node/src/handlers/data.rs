@@ -858,7 +858,7 @@ fn record_file_reference(
                     image: preview.image().to_vec(),
                 };
                 if let Err(e) = store.file_set_preview(&sealed.file_id, &stored) {
-                    warn!(error = %e, "TASK-335: preview of a referenced file not recorded");
+                    warn!(error = %e, "preview of a referenced file not recorded");
                 }
             }
             let holder = file.holder().map(transfer_holder);
@@ -867,7 +867,7 @@ fn record_file_reference(
             if let Err(e) =
                 store.file_transfer_offer(&sealed.file_id, peer, holder.as_ref(), now_ms)
             {
-                warn!(error = %e, "TASK-333: pull of a referenced file not recorded");
+                warn!(error = %e, "pull of a referenced file not recorded");
             }
             if new_file {
                 take_up_locked_pull(store, file, peer, now_ms);
@@ -877,7 +877,7 @@ fn record_file_reference(
         Ok(false) => {
             warn!(
                 file_id = %hex::encode(sealed.file_id),
-                "TASK-332: a different file holds this id — reference refused"
+                "a different file holds this id — reference refused"
             );
             None
         }
@@ -915,7 +915,7 @@ fn take_up_locked_pull(
         if !held_chunks_open(&sealed, file, chunks) {
             drop_foreign_bytes(&sealed, file_id);
             if let Err(e) = store.file_transfer_offer(file_id, peer, holder.as_ref(), now_ms) {
-                warn!(error = %e, "TASK-333: pull of a referenced file not recorded");
+                warn!(error = %e, "pull of a referenced file not recorded");
             }
             return;
         }
@@ -944,10 +944,10 @@ fn take_up_locked_pull(
         Ok(Some(segments)) => info!(
             file_id = %hex::encode(file_id),
             segments,
-            "TASK-770: segments pulled under the lock taken up"
+            "segments pulled under the lock taken up"
         ),
         Ok(None) => {}
-        Err(e) => warn!(error = %e, "TASK-770: segments pulled under the lock not taken up"),
+        Err(e) => warn!(error = %e, "segments pulled under the lock not taken up"),
     }
 }
 
@@ -956,10 +956,10 @@ fn take_up_locked_pull(
 fn drop_foreign_bytes(path: &std::path::Path, file_id: &[u8; min_lxmf::FILE_REF_ID_LEN]) {
     warn!(
         file_id = %hex::encode(file_id),
-        "TASK-770: bytes on the disk do not open under this reference — removed"
+        "bytes on the disk do not open under this reference — removed"
     );
     if let Err(e) = std::fs::remove_file(path) {
-        warn!(error = %e, "TASK-770: foreign bytes not removed");
+        warn!(error = %e, "foreign bytes not removed");
     }
 }
 

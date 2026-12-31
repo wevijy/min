@@ -236,11 +236,11 @@ fn the_new_node_lines_carry_only_counts_and_pseudonyms() {
         tracing::info!(receivers = 2u64, "self-announce reach changed");
         tracing::info!(
             file_id = %id, bytes = 70_000u64, segments = 2u64, elapsed_ms = 900u64,
-            link_bytes = 35_000u64, from_holder = false, "TASK-333: file pulled whole"
+            link_bytes = 35_000u64, from_holder = false, "file pulled whole"
         );
         tracing::info!(
             file_id = %id, bytes = 70_000u64, segments_sent = 2u32, elapsed_ms = 900u64,
-            "TASK-336: the node holds the file"
+            "the node holds the file"
         );
         tracing::info!(
             parts = 40u64,
@@ -259,8 +259,8 @@ fn the_new_node_lines_carry_only_counts_and_pseudonyms() {
     let expected = [
         format!("first announce heard from this address dest=@<{id}> hops=3 relayed=true"),
         "self-announce reach changed receivers=2".to_string(),
-        format!("TASK-333: file pulled whole file_id=@<{id}> bytes=70000 segments=2 elapsed_ms=900 link_bytes=35000 from_holder=false"),
-        format!("TASK-336: the node holds the file file_id=@<{id}> bytes=70000 segments_sent=2 elapsed_ms=900"),
+        format!("file pulled whole file_id=@<{id}> bytes=70000 segments=2 elapsed_ms=900 link_bytes=35000 from_holder=false"),
+        format!("the node holds the file file_id=@<{id}> bytes=70000 segments_sent=2 elapsed_ms=900"),
         "Resource sent with repeats parts=40 resends=3 adv_retries=0 proof_knocks=1".to_string(),
         "Resource received with re-asks parts=40 premature_after_timeout=1 premature_after_progress=0".to_string(),
     ];

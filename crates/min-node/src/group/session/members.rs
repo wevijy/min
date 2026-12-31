@@ -64,7 +64,7 @@ impl GroupRegistry {
         // Self-remove goes through `LeaveGroup` (F8 S2), not through remove_member.
         if cred == entry.credential_pk {
             return Err(GroupRegistryError::Registry(
-                "remove_member: cannot remove self — use LeaveGroup (F8 S2)".into(),
+                "remove_member: cannot remove self — use LeaveGroup".into(),
             ));
         }
 

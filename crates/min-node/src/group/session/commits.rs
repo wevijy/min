@@ -249,7 +249,7 @@ impl GroupRegistry {
                     tracing::warn!(
                         group = %hex::encode(&group_id),
                         error = ?e,
-                        "ROLE-CHANGE-FANOUT-NO-RESYNC: session rollback failed — commit dropped",
+                        "group: session rollback failed — commit dropped",
                     );
                     false
                 }
@@ -265,7 +265,7 @@ impl GroupRegistry {
                     actor = %hex::encode(actor_dest),
                     error = ?why,
                     rolled_back,
-                    "TASK-127: commit rejected outside the gate — session rolled back",
+                    "group: commit rejected, not over rights — session rolled back",
                 );
                 return Err(GroupRegistryError::Ratchet(why));
             }
@@ -273,7 +273,7 @@ impl GroupRegistry {
                 group = %hex::encode(&group_id),
                 actor = %hex::encode(actor_dest),
                 refusal = ?refusal,
-                "HUNT-C2: incoming commit rejected — the actor may not Add/Remove",
+                "group: incoming commit rejected — the actor may not Add/Remove",
             );
             // Every refusal is final — the role is a function of
             // the state the commit applies to, and no later packet changes
@@ -436,8 +436,7 @@ impl GroupRegistry {
                         tracing::warn!(
                             group = %hex::encode(group_id),
                             error = ?e,
-                            "ROLE-CHANGE-FANOUT-NO-RESYNC: deferred commit failed with an error \
-                                — dropped",
+                            "group: deferred commit failed with an error — dropped",
                         );
                     }
                 }

@@ -230,7 +230,7 @@ impl GroupRegistry {
         };
         match identity.forget_welcome_keypackages(welcome_bytes) {
             Ok(freed) => tracing::debug!(freed, "kp-cap: released after a declined invitation"),
-            Err(e) => tracing::warn!(error = ?e, "kp-cap: forget_welcome_keypackages failed"),
+            Err(e) => tracing::warn!(error = ?e, "group: forget_welcome_keypackages failed"),
         }
     }
 

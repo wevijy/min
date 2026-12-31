@@ -348,7 +348,7 @@ pub(super) async fn owe<T: Transport>(
     let body = match seal_owed_service_to_self(me, &peer, &service.encode(stamp)) {
         Ok(body) => body,
         Err(e) => {
-            warn!(error = %e, ?kind, "TASK-836: service message not sealed — not owed");
+            warn!(error = %e, ?kind, "service message not sealed — not owed");
             return false;
         }
     };
@@ -377,21 +377,21 @@ pub(super) async fn owe<T: Transport>(
         Ok(OwedPut::EvictedOldest(_)) => warn!(
             peer = %hex::encode(peer),
             ?kind,
-            "TASK-836: the oldest owed message of its kind gave way"
+            "the oldest owed message of its kind gave way"
         ),
         Ok(OwedPut::RefusedFull) => warn!(
             peer = %hex::encode(peer),
             ?kind,
-            "TASK-836: owed service messages full — this one is not kept"
+            "owed service messages full — this one is not kept"
         ),
-        Err(e) => warn!(error = %e, ?kind, "TASK-836: owed service message not stored"),
+        Err(e) => warn!(error = %e, ?kind, "owed service message not stored"),
     }
     let has_path = has_path(state, &peer);
     info!(
         peer = %hex::encode(peer),
         ?kind,
         has_path,
-        "TASK-836: service message owed"
+        "service message owed"
     );
     if has_path {
         let mut budget = usize::MAX;
@@ -491,7 +491,7 @@ pub(super) async fn attempt<T: Transport>(
     let ladders = match state.store.owed_service_ladders(&peer) {
         Ok(l) => l,
         Err(e) => {
-            warn!(error = %e, "TASK-836: owed service rows unreadable");
+            warn!(error = %e, "owed service rows unreadable");
             return;
         }
     };
@@ -523,7 +523,7 @@ pub(super) async fn attempt<T: Transport>(
             info!(
                 peer = %hex::encode(peer),
                 ?trigger,
-                "TASK-836: owed service messages wait for the peer's bundle"
+                "owed service messages wait for the peer's bundle"
             );
             return;
         }
@@ -532,7 +532,7 @@ pub(super) async fn attempt<T: Transport>(
     let rows = match state.store.owed_service_for(&peer) {
         Ok(rows) => rows,
         Err(e) => {
-            warn!(error = %e, "TASK-836: owed service rows unreadable");
+            warn!(error = %e, "owed service rows unreadable");
             return;
         }
     };
@@ -542,10 +542,7 @@ pub(super) async fn attempt<T: Transport>(
             .ok()
             .and_then(|plain| Service::decode(&Zeroizing::new(plain)));
         let Some((stamp, service)) = decoded else {
-            warn!(
-                id = row.id,
-                "TASK-836: an owed service row does not open — dropped"
-            );
+            warn!(id = row.id, "an owed service row does not open — dropped");
             let _ = state.store.owed_service_delete(row.id);
             continue;
         };
@@ -654,7 +651,7 @@ pub(super) async fn attempt<T: Transport>(
                 next_at_ms: now_ms + delay_after(tries).as_millis() as i64,
             };
             if let Err(e) = state.store.owed_service_set_ladder(r.id, ladder) {
-                warn!(error = %e, "TASK-836: owed service ladder not kept");
+                warn!(error = %e, "owed service ladder not kept");
             }
             if went && matches!(r.service, Service::Avatar(_)) {
                 state.profile_push.avatar_carried(&peer);
@@ -671,7 +668,7 @@ pub(super) async fn attempt<T: Transport>(
             ?trigger,
             ?outcome,
             reached = sent.reached,
-            "TASK-836: owed service message sent"
+            "owed service message sent"
         );
     }
 }
@@ -695,7 +692,7 @@ fn reaction_waits(
         }
         Ok(_) => false,
         Err(e) => {
-            warn!(error = %e, "TASK-836: reaction target unreadable — the reaction goes");
+            warn!(error = %e, "reaction target unreadable — the reaction goes");
             false
         }
     }
@@ -732,13 +729,13 @@ pub(super) async fn on_tick<T: Transport>(
     judge_carries(state, events_tx, now_ms);
     match state.store.owed_service_expire(now_ms) {
         Ok(0) => {}
-        Ok(n) => info!(n, "TASK-836: owed service messages expired"),
-        Err(e) => warn!(error = %e, "TASK-836: owed service expiry failed"),
+        Ok(n) => info!(n, "owed service messages expired"),
+        Err(e) => warn!(error = %e, "owed service expiry failed"),
     }
     let peers = match state.store.owed_service_peers() {
         Ok(peers) => peers,
         Err(e) => {
-            warn!(error = %e, "TASK-836: owed service peers unreadable");
+            warn!(error = %e, "owed service peers unreadable");
             return;
         }
     };
@@ -801,7 +798,7 @@ pub(super) async fn on_unlock<T: Transport>(
     for (id, (peer, ladder)) in held {
         // A row proved or replaced since is gone, and this writes nothing.
         if let Err(e) = state.store.owed_service_set_ladder(id, ladder) {
-            warn!(error = %e, "TASK-924: owed service ladder not restored");
+            warn!(error = %e, "owed service ladder not restored");
         }
         peers.insert(peer);
     }
@@ -921,7 +918,7 @@ fn step(store: &min_store::Store, id: i64, ladder: OwedLadder, now_ms: i64) {
         next_at_ms: now_ms + delay_after(tries).as_millis() as i64,
     };
     if let Err(e) = store.owed_service_set_ladder(id, next) {
-        warn!(error = %e, "TASK-836: owed service ladder not kept");
+        warn!(error = %e, "owed service ladder not kept");
     }
 }
 
@@ -1012,7 +1009,7 @@ pub(super) async fn hand_off_to_node<T: Transport>(
         match state.store.owed_service_for_node(&peer, owed_by_ms) {
             Ok(rows) if !rows.is_empty() => due.push((peer, target, rows)),
             Ok(_) => {}
-            Err(e) => warn!(error = %e, "TASK-836: owed service rows unreadable"),
+            Err(e) => warn!(error = %e, "owed service rows unreadable"),
         }
     }
     let mut in_flight = due
@@ -1074,7 +1071,7 @@ pub(super) async fn hand_off_to_node<T: Transport>(
                 info!(
                     peer = %hex::encode(peer),
                     kind = ?service.kind(),
-                    "TASK-836: owed service message to the storage node"
+                    "owed service message to the storage node"
                 );
             }
         }
@@ -1093,19 +1090,16 @@ pub(super) fn on_node_verdict(
 ) {
     match verdict {
         crate::propagation::UploadVerdict::Accepted => {
-            info!(
-                row,
-                "TASK-836: the storage node holds an owed service message"
-            )
+            info!(row, "the storage node holds an owed service message")
         }
         crate::propagation::UploadVerdict::Rejected(reason) => warn!(
             row,
             ?reason,
-            "TASK-836: the storage node refused an owed service message — not uploaded again"
+            "the storage node refused an owed service message — not uploaded again"
         ),
     }
     if let Err(e) = store.owed_service_set_on_node(row) {
-        warn!(error = %e, row, "TASK-836: owed row's node leg not marked as done");
+        warn!(error = %e, row, "owed row's node leg not marked as done");
     }
 }
 
@@ -1159,7 +1153,7 @@ fn judge_carries(state: &mut NodeLoopState, events_tx: &Option<EventSink>, now_m
         info!(
             peer = %hex::encode(peer),
             link_id = %hex::encode(link_id),
-            "TASK-839: an owed envelope over a held Link got no proof — the Link carries no more"
+            "an owed envelope over a held Link got no proof — the Link carries no more"
         );
         if !peers.contains(&peer) {
             peers.push(peer);
@@ -1186,7 +1180,7 @@ pub(super) fn due_now(state: &NodeLoopState, peer: Address, now_ms: i64) {
             ..l
         };
         if let Err(e) = state.store.owed_service_set_ladder(id, ladder) {
-            warn!(error = %e, "TASK-836: owed service ladder not kept");
+            warn!(error = %e, "owed service ladder not kept");
         }
     }
 }
@@ -1243,7 +1237,7 @@ pub(super) fn on_proof(proof: &min_packet::ProofPacket, state: &mut NodeLoopStat
         match state.store.owed_service_delete(id) {
             Ok(true) => taken += 1,
             Ok(false) => {}
-            Err(e) => warn!(error = %e, "TASK-836: proved service row not removed"),
+            Err(e) => warn!(error = %e, "proved service row not removed"),
         }
     }
     debug!(peer = %hex::encode(peer), taken, "TASK-836: service packet proved");
@@ -1267,7 +1261,7 @@ pub(super) fn first_seen(
     store
         .service_seen_insert(&bucket, &seen, SEEN_KEEP)
         .unwrap_or_else(|e| {
-            warn!(error = %e, "TASK-836: seen service stamps unreadable");
+            warn!(error = %e, "seen service stamps unreadable");
             true
         })
 }

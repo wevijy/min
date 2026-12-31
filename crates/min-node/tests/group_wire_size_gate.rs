@@ -265,7 +265,8 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
     // Three readings are read together, and none replaces the others:
     // * byte-for-byte delivery above — the positive control: the path was executed;
     // * the segmentation line — the same path executed exactly the segmentation;
-    // * the silence of `GROUP-WIRE-NO-SIZE-GATE` — the packet did not go out whole.
+    // * the silence of the warn about an opportunistic packet over the size budget —
+    //   the packet did not go out whole.
     // The silence of the warn alone would be true for an unsent message too,
     // so it is third here, not the only one.
     let text = logs.text();
@@ -276,7 +277,7 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
         text
     );
     assert!(
-        !text.contains("GROUP-WIRE-NO-SIZE-GATE"),
+        !text.contains("opportunistic packet over the size budget"),
         "the oversize opportunistic packet still goes out whole; log:\n{}",
         text
     );

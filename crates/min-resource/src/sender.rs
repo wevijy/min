@@ -41,7 +41,7 @@ use crate::consts::WINDOW_MAX;
 pub enum SenderError {
     /// `metadata_size + len(data)` or the segment is > `MAX_EFFICIENT_SIZE`
     /// — segmentation is needed (carry; R3 = a single segment).
-    #[error("resource exceeds single-segment limit (segmentation is carry)")]
+    #[error("resource exceeds the single-segment limit")]
     NeedsSegmentation,
     /// A `map_hash` collision in the window of `COLLISION_GUARD_SIZE` — the driver
     /// must retry with a new `resource_random` (python `:457-460`).

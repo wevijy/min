@@ -39,7 +39,7 @@ pub(super) fn count_reader(
         return;
     }
     if let Err(e) = state.store.channel_readers_save(&channel, &sketch.encode()) {
-        warn!(channel = %hex::encode(channel), error = %e, "TASK-164: reader sketch not stored");
+        warn!(channel = %hex::encode(channel), error = %e, "channel: reader sketch not stored");
     }
 }
 
@@ -136,14 +136,14 @@ pub(super) async fn send_resource<T: Transport>(
             info!(
                 link_id = %hex::encode(link_id),
                 bytes = bytes.len(),
-                "CHANNEL-S1: answer served"
+                "channel: answer served"
             );
             true
         }
         // Queued behind another transfer on this Link.
         Ok(None) => true,
         Err(e) => {
-            warn!(error = %e, "CHANNEL-S1: answer start_send failed");
+            warn!(error = %e, "channel: answer start_send failed");
             false
         }
     }

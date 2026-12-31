@@ -70,7 +70,7 @@ pub(super) fn report_failure(
         dest = ?dest.map(hex::encode),
         link_id = ?link_id.map(hex::encode),
         ?reason,
-        "LINK-PQ-UPGRADE: failed"
+        "link upgrade failed"
     );
     match (dest, link_id) {
         (Some(dest_hash), link_id) => emit(
@@ -199,7 +199,7 @@ pub(super) async fn open_pq_link<T: Transport>(
         PqLeg::Peer => match my_propagation_dest {
             Some(dest) => (dest.clone(), true),
             None => {
-                error!("LINK-PQ-UPGRADE: the peer leg needs this node's lxmf.propagation");
+                error!("link upgrade: the peer leg needs this node's lxmf.propagation");
                 return Err(refuse(LinkPqFailure::Codec));
             }
         },
@@ -208,7 +208,7 @@ pub(super) async fn open_pq_link<T: Transport>(
             Some(mask) => match Destination::single_input(&mask.public(), "lxmf", &["delivery"]) {
                 Ok(dest) => (dest, false),
                 Err(e) => {
-                    error!(error = %e, "TASK-594: no address for the throwaway identity");
+                    error!(error = %e, "no address for the throwaway identity");
                     return Err(refuse(LinkPqFailure::Codec));
                 }
             },
@@ -283,7 +283,7 @@ pub(super) async fn open_pq_link<T: Transport>(
         dest = %hex::encode(dest_hash),
         link_id = %hex::encode(link_id),
         ?leg,
-        "LINK-PQ-UPGRADE: Link requested"
+        "Link requested"
     );
     Ok(link_id)
 }
@@ -303,7 +303,7 @@ pub(super) async fn on_link_proof<T: Transport>(
     let link_id = pending.link.expected_link_id;
     let Some(dk) = crate::link::initiator::complete_initiated_link(&pending.link, lp) else {
         // The gate before this arm verified the proof; nothing to undo.
-        warn!(link_id = %hex::encode(link_id), "LINK-PQ-UPGRADE: LP did not verify");
+        warn!(link_id = %hex::encode(link_id), "link upgrade: the link proof did not verify");
         state.link_pq.pending.insert(link_id, pending);
         return;
     };
@@ -442,7 +442,7 @@ pub(super) async fn start_on_proved_link<T: Transport>(
             return;
         }
         Err(e) => {
-            error!(error = %e, "LINK-PQ-UPGRADE: M1 task failed");
+            error!(error = %e, "link upgrade: M1 task failed");
             finish_failure(
                 link_id,
                 Some(dest),
@@ -799,7 +799,7 @@ async fn offer_pair_rekey<T: Transport>(
         Ok(true) => {}
         Ok(false) => return,
         Err(e) => {
-            warn!(error = %e, "TASK-595: the offered pair secret not stored");
+            warn!(error = %e, "the offered pair secret not stored");
             return;
         }
     }
@@ -862,7 +862,7 @@ async fn on_pair_rekey<T: Transport>(
         Ok(true) => {}
         Ok(false) => return,
         Err(e) => {
-            warn!(error = %e, "TASK-595: the pair's new secret not stored");
+            warn!(error = %e, "the pair's new secret not stored");
             return;
         }
     }
@@ -870,7 +870,7 @@ async fn on_pair_rekey<T: Transport>(
     state.rendezvous.load(&state.store);
     info!(
         peer = %hex::encode(peer),
-        "TASK-595: the pair moved off the secret of its card"
+        "the pair moved off the secret of its card"
     );
     if message == lu::PairRekey::Offer {
         let ack = lu::encode_pair_rekey(lu::LINK_PQ_UPGRADE_V1, lu::PairRekey::Ack);
@@ -1158,7 +1158,7 @@ async fn on_await_done<T: Transport>(
                 info!(
                     link_id = %hex::encode(link_id),
                     peer = %hex::encode(peer),
-                    "LINK-PQ-UPGRADE: Link upgraded (I)"
+                    "Link upgraded (initiator)"
                 );
                 emit(
                     events_tx,
@@ -1412,7 +1412,7 @@ fn related(
         return true;
     }
     state.store.outbox_has_any_to(peer).unwrap_or_else(|e| {
-        warn!(error = %e, "LINK-PQ-UPGRADE: relation unknown, no lane ticket");
+        warn!(error = %e, "link upgrade: relation unknown, no lane ticket");
         false
     })
 }
@@ -1475,12 +1475,12 @@ fn on_refused(
         Ok(true) => {
             info!(
                 peer = %hex::encode(peer),
-                "TASK-595: the contact's card was used by somebody else"
+                "the contact's card was used by somebody else"
             );
             emit(events_tx, NodeEvent::ContactCardTaken { peer });
         }
         Ok(false) => {}
-        Err(e) => warn!(error = %e, "TASK-595: the refused pair not marked"),
+        Err(e) => warn!(error = %e, "the refused pair not marked"),
     }
 }
 
@@ -1607,7 +1607,7 @@ async fn send_upgrade_message<T: Transport>(
             Err(e) => debug!(error = %e, "LINK-PQ-UPGRADE: upgrade message start refused"),
         }
     }
-    error!(link_id = %hex::encode(link_id), "LINK-PQ-UPGRADE: upgrade message not sent");
+    error!(link_id = %hex::encode(link_id), "link upgrade: upgrade message not sent");
     false
 }
 
@@ -1642,7 +1642,7 @@ pub(super) async fn give_up_on_lost_neighbour<T: Transport>(
         info!(
             peer = %hex::encode(peer),
             link_id = %hex::encode(link_id),
-            "TASK-894: the connection went in the middle of the handshake, sought anew"
+            "the connection went in the middle of the handshake, sought anew"
         );
         fail(
             *link_id,

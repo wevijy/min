@@ -1074,7 +1074,7 @@ impl ResourceLinkContext {
                 bytes = data.len(),
                 kind = "tracked",
                 behind_stage,
-                "RES-SERIALIZE: outgoing deferred (link busy)"
+                "resource: outgoing deferred (link busy)"
             );
             self.outgoing_pending.push_back(PendingOutgoing::Tracked {
                 data: data.to_vec(),
@@ -1110,7 +1110,7 @@ impl ResourceLinkContext {
             tracing::info!(
                 bytes = envelope.len(),
                 kind = "delivery",
-                "RES-SERIALIZE: outgoing deferred (link busy)"
+                "resource: outgoing deferred (link busy)"
             );
             self.outgoing_pending.push_back(PendingOutgoing::Delivery {
                 data: envelope.to_vec(),
@@ -1327,7 +1327,7 @@ impl ResourceLinkContext {
                 bytes = data.len(),
                 kind = "untracked",
                 behind_stage,
-                "RES-SERIALIZE: outgoing deferred (link busy)"
+                "resource: outgoing deferred (link busy)"
             );
             self.outgoing_pending.push_back(PendingOutgoing::Untracked {
                 data: data.to_vec(),
@@ -1714,7 +1714,7 @@ impl ResourceLinkContext {
                     PendingOutgoing::Untracked { .. } => "untracked",
                 };
                 if let Ok((ctx, adv_plain)) = self.start_pending(pending) {
-                    tracing::info!(kind, now, "RES-SERIALIZE: outgoing dequeued (link freed)");
+                    tracing::info!(kind, now, "resource: outgoing dequeued (link freed)");
                     out.sends.push((ctx, self.outer_seal(ctx, &adv_plain)));
                 }
             }
@@ -1739,7 +1739,7 @@ impl ResourceLinkContext {
                         out.started.push((ctx, self.outer_seal(ctx, &adv_plain)));
                     }
                     Err(e) => {
-                        tracing::warn!(error = %e, "STAGE-OVERTAKEN-BY-BODY: deferred start failed");
+                        tracing::warn!(error = %e, "resource: deferred start failed");
                         out.failed.extend(ids);
                     }
                 }

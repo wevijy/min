@@ -61,7 +61,7 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
             tracing::info!(
                 source = %hex::encode(lxmf.source_hash),
                 sender_dest = %hex::encode(sender_dest),
-                "GROUP-FS F10 S2: kp_req silent-drop — sender blocked",
+                "group: kp_req silent-drop — sender blocked",
             );
             return true;
         }
@@ -145,8 +145,8 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
                 warn!(
                     sender = %hex::encode(sender_dest),
                     credential = %hex::encode(&cred),
-                    "GROUP-FS F4: kp_resp carries a foreign KeyPackage — rejected (credential \
-                        did not match the sender's announce-verified key)",
+                    "group: kp_resp carries a foreign KeyPackage — rejected (credential did not \
+                     match the sender's announce-verified key)",
                 );
                 return true;
             }
@@ -154,7 +154,7 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
                 warn!(
                     sender = %hex::encode(sender_dest),
                     error = ?e,
-                    "GROUP-FS F4: kp_resp with an unparseable KeyPackage — rejected",
+                    "group: kp_resp with an unparseable KeyPackage — rejected",
                 );
                 return true;
             }
@@ -550,7 +550,7 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
                     } else {
                         tracing::warn!(
                             group = %hex::encode(&out.group_id),
-                            "GROUP-FS F6: session gone after apply_commit; skipping redeliver"
+                            "group: session gone after apply_commit; skipping redeliver"
                         );
                     }
                     for sender_cred in &senders {
@@ -852,7 +852,7 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
                     source = %hex::encode(lxmf.source_hash),
                     owner = %hex::encode(owner),
                     group = %hex::encode(group_id),
-                    "SEC-1 P1: mls_kicked sender != owner — drop (forge attempt)",
+                    "mls_kicked sender != owner — drop (forge attempt)",
                 );
                 return true;
             }
@@ -860,7 +860,7 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
                 tracing::warn!(
                     source = %hex::encode(lxmf.source_hash),
                     group = %hex::encode(group_id),
-                    "SEC-1 P1: mls_kicked for a legacy entry without owner — drop (fail-closed)",
+                    "mls_kicked for a legacy entry without owner — drop (fail-closed)",
                 );
                 return true;
             }
@@ -886,7 +886,7 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
                 tracing::warn!(
                     error = ?e,
                     group = %hex::encode(group_id),
-                    "GROUP-FS F9 S3: leave_group on kicked failed",
+                    "leave_group on kicked failed",
                 );
             }
         }
@@ -970,7 +970,7 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
                     target = %hex::encode(mb.target_dest_hash),
                     blocked = mb.blocked,
                     reason = ?reason,
-                    "GROUP-ROLES S6c: member_block rejected — drop (fail-closed)",
+                    "group: member_block rejected — drop (fail-closed)",
                 );
             }
         }
@@ -1008,7 +1008,7 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
             tracing::info!(
                 source = %hex::encode(scanner_dest),
                 group = %hex::encode(&group_id),
-                "GROUP-FS F10 S4: qr_invite scanner blocked — drop",
+                "group: qr_invite scanner blocked — drop",
             );
             return true;
         }
@@ -1027,7 +1027,7 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
             tracing::warn!(
                 error = ?e,
                 group = %hex::encode(&group_id),
-                "GROUP-FS F10 S4: register_pending_invite failed after qr_invite consume",
+                "group: register_pending_invite failed after qr_invite consume",
             );
             return true;
         }

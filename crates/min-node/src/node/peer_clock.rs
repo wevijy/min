@@ -43,7 +43,7 @@ pub(super) async fn own_set<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    info!(by_secs, "TASK-871: this node's clock was set");
+    info!(by_secs, "this node's clock was set");
     for (peer, clock) in state.rendezvous.own_clock_set(by_secs, &state.store) {
         emit(
             events_tx,

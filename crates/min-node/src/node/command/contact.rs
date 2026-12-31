@@ -51,7 +51,7 @@ pub(super) fn forget(
         known_dest = ?store_stats.map(|s| s.known_dest_deleted),
         path_removed,
         ratchet_removed,
-        "Contact-delete S2: ForgetContact complete"
+        "ForgetContact complete"
     );
 }
 
@@ -62,14 +62,14 @@ pub(super) fn block(state: &mut NodeLoopState, peer_hash: [u8; ADDRESS_LEN]) {
     state.rendezvous.forget(&peer_hash);
     // TASK-836: nothing more is owed to a blocked contact.
     if let Err(e) = state.store.owed_service_clear(&peer_hash) {
-        warn!(error = %e, "TASK-836: owed service messages of a blocked contact kept");
+        warn!(error = %e, "owed service messages of a blocked contact kept");
     }
     match state.store.rendezvous_forget(&peer_hash) {
-        Ok(erased) => info!(peer = %hex::encode(peer_hash), erased, "TASK-593: contact blocked"),
+        Ok(erased) => info!(peer = %hex::encode(peer_hash), erased, "contact blocked"),
         Err(e) => warn!(
             peer = %hex::encode(peer_hash),
             error = %e,
-            "TASK-593: contact blocked; the store keeps the secret until it opens"
+            "contact blocked; the store keeps the secret until it opens"
         ),
     }
 }
@@ -82,7 +82,7 @@ pub(super) fn accept_request(state: &mut NodeLoopState, peer_hash: [u8; ADDRESS_
             info!(
                 peer = %hex::encode(peer_hash),
                 accepted,
-                "TASK-581: contact request accepted"
+                "contact request accepted"
             );
             // TASK-619: an accepted request hears this node's profile.
             if accepted {
@@ -94,7 +94,7 @@ pub(super) fn accept_request(state: &mut NodeLoopState, peer_hash: [u8; ADDRESS_
             warn!(
                 peer = %hex::encode(peer_hash),
                 error = %e,
-                "TASK-581: contact request not accepted; it stays one"
+                "contact request not accepted; it stays one"
             );
             false
         }
@@ -187,17 +187,17 @@ pub(super) fn reset_ratchet(state: &mut NodeLoopState, peer_credential_pk: Vec<u
     match state.store.mls_state_delete(&peer_credential_pk) {
         Ok(true) => info!(
             cred = %hex::encode(&peer_credential_pk),
-            "A-S1 S4a: mls_state deleted (ResetRatchet); the UI must call \
-                EstablishSecureSession for a fresh handshake"
+            "mls_state deleted (ResetRatchet); the UI must call EstablishSecureSession for a \
+             fresh handshake"
         ),
         Ok(false) => info!(
             cred = %hex::encode(&peer_credential_pk),
-            "A-S1 S4a: ResetRatchet — no persisted mls_state, idempotent ok"
+            "ResetRatchet — no persisted mls_state, idempotent ok"
         ),
         Err(e) => warn!(
             cred = %hex::encode(&peer_credential_pk),
             error = %e,
-            "A-S1 S4a: ResetRatchet failed (Store error)"
+            "ResetRatchet failed (Store error)"
         ),
     }
 }
@@ -257,7 +257,7 @@ pub(super) async fn request_pq_bundle<T: Transport>(
         None => {
             warn!(
                 dest = %hex::encode(dest_hash),
-                "A3b: RequestPqBundle for an unknown peer — no core keys"
+                "RequestPqBundle for an unknown peer — no core keys"
             );
             emit(
                 events_tx,
@@ -304,7 +304,7 @@ pub(super) async fn initiate_pq_link<T: Transport>(
     info!(
         dest = %hex::encode(dest_hash),
         link_id = %hex::encode(init.expected_link_id),
-        "S6-A4c: PQ-Link initiated (suite 0x02, fragmented)"
+        "PQ-Link initiated (suite 0x02, fragmented)"
     );
 }
 

@@ -43,16 +43,16 @@ pub(super) async fn raise_narrowed_again<T: Transport>(
         info!(
             link_id = %hex::encode(link_id),
             mtu,
-            "TASK-692: the Link's peer is heard over a narrower hop — Link raised again"
+            "the Link's peer is heard over a narrower hop — Link raised again"
         );
         // `None`: no failure pause; the next tick raises the new Link.
         if let Some(pull) = state.file_pulls.end(&link_id, None) {
             info!(
                 file_id = %hex::encode(pull.file_id),
-                "TASK-692: pull resumes on a new Link"
+                "pull resumes on a new Link"
             );
         }
-        super::pq_upgrade::close_link(link_id, None, transport, events_tx, state, "LINK-NARROWED")
+        super::pq_upgrade::close_link(link_id, None, transport, events_tx, state, "link narrowed")
             .await;
     }
 }

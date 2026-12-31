@@ -112,7 +112,7 @@ pub(crate) fn note_group_meta_refused<E: std::fmt::Display>(
         group = %hex::encode(group_id),
         peer = %hex::encode(peer),
         error = %err,
-        "GROUP-SIZE-CEILING-IS-SILENT: group control message outgrew the carrier field — send cancelled, not silently cut"
+        "group control message outgrew the carrier field — send cancelled, not silently cut"
     );
 }
 
@@ -222,7 +222,7 @@ pub(super) fn note_frag_refused(
     if let Some(sink) = tx {
         sink.note_group_frag_refused_full(refused);
     }
-    tracing::warn!("TASK-256: a cut of group meta refused, every reassembly buffer taken");
+    tracing::warn!("a cut of group meta refused, every reassembly buffer taken");
 }
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` part 2: everything needed to push an oversize group
@@ -293,7 +293,7 @@ impl<'a> MetaResourcePush<'a> {
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` part 2: send an oversize group meta as a Resource over
 /// an already raised Link to the addressee.
-/// The model is the PQ bundle's answer (`A3b: PQ-bundle answered via Resource`): the same
+/// The model is the PQ bundle's answer (`PQ-bundle answered via Resource`): the same
 /// `start_send_untracked` with collision-retry ≤2 and a new `resource_random`, the same
 /// `DataPacket::new_for_link`, the same `set_rtt` BEFORE the sender is created (`PKT-F6b`:
 /// otherwise the transfer is set up with the conservative `ASSUMED_RTT`, and retransmissions are
@@ -404,11 +404,11 @@ pub(super) async fn push_resource_watched<T: Transport>(
             Ok(None) => return true,
             Err(e) if attempt < 2 => warn!(
                 error = %e, attempt,
-                "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: meta start_send collision, retry"
+                "group: meta start_send collision, retry"
             ),
             Err(e) => warn!(
                 error = %e,
-                "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: meta start_send failed"
+                "group: meta start_send failed"
             ),
         }
     }
@@ -424,8 +424,7 @@ pub(super) async fn push_resource_watched<T: Transport>(
         link_id = %hex::encode(link_id),
         bytes = signed_lxmf.len(),
         what,
-        "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: group meta went out as a Resource over the \
-            raised Link"
+        "group meta went out as a Resource over the raised Link"
     );
     true
 }
@@ -478,8 +477,7 @@ pub(super) async fn send_group_meta_segmented<T: Transport>(
             len = signed_lxmf.len(),
             parts = total,
             cap = MAX_GROUP_META_FRAG_PARTS,
-            "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: group meta does not split — more parts \
-                than the slicing ceiling"
+            "group meta does not split — more parts than the slicing ceiling"
         );
         return None;
     }
@@ -525,8 +523,7 @@ pub(super) async fn send_group_meta_segmented<T: Transport>(
                 budget = e.max,
                 index,
                 total,
-                "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: the FRAGMENT itself is over budget — \
-                    recompute GROUP_META_FRAG_CHUNK_BYTES"
+                "the FRAGMENT itself is over budget — recompute GROUP_META_FRAG_CHUNK_BYTES"
             );
         }
         // The distinguisher "queue full" versus "no peers": for the first a repeat makes sense, for
@@ -563,8 +560,7 @@ pub(super) async fn send_group_meta_segmented<T: Transport>(
             lost,
             parts = total,
             dropped = transport.dropped_frames().saturating_sub(dropped_before),
-            "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: some fragments went to no one — the \
-                slicing will NOT assemble, message lost"
+            "group: some fragments went to no one — the slicing will NOT assemble, message lost"
         );
     }
     tracing::debug!(

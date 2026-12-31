@@ -286,10 +286,7 @@ pub(super) async fn start<T: Transport>(
         until: now + span,
     };
     emit(events_tx, opened_event(&window, clock, now));
-    tracing::info!(
-        minutes = span.as_secs() / 60,
-        "TASK-657: visible window opened"
-    );
+    tracing::info!(minutes = span.as_secs() / 60, "visible window opened");
     if let Some(old) = state.visible.window.replace(window) {
         close_links(old.addr, transport, events_tx, state).await;
     }
@@ -306,7 +303,7 @@ pub(super) async fn stop<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     if let Some(window) = state.visible.window.take() {
-        tracing::info!("TASK-657: visible window closed");
+        tracing::info!("visible window closed");
         emit(events_tx, NodeEvent::VisibleWindowEnded);
         close_links(window.addr, transport, events_tx, state).await;
     }
@@ -319,7 +316,7 @@ pub(super) async fn tick<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     if let Some(addr) = state.visible.close_if_over(Instant::now()) {
-        tracing::info!("TASK-657: visible window over");
+        tracing::info!("visible window over");
         emit(events_tx, NodeEvent::VisibleWindowEnded);
         close_links(addr, transport, events_tx, state).await;
     }
@@ -364,7 +361,7 @@ pub(super) fn on_beacon(
         tracing::debug!(?from, "TASK-657: beacon already told, or a key too many");
         return;
     }
-    tracing::info!(?from, "TASK-657: someone next to this node is visible");
+    tracing::info!(?from, "someone next to this node is visible");
     emit(
         events_tx,
         NodeEvent::VisibleNearby {

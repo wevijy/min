@@ -30,7 +30,7 @@ pub(super) fn note_ratchet_link_closed(
             info!(
                 dest = %hex::encode(dest_hash),
                 link_id = %hex::encode(link_id),
-                "A-S4c2: Link died — Established session unbound (resume via restore-LR)"
+                "Link died — Established session unbound (resume via restore-LR)"
             );
             emit(events_tx, NodeEvent::SecureSessionDetached { dest_hash });
         }
@@ -263,8 +263,7 @@ pub(super) async fn send_ratchet_stage<T: Transport>(
     let Some(rctx) = resource_links.get_mut(&link_id) else {
         warn!(
             link_id = %hex::encode(link_id),
-            "RELAY-DOES-NOT-CHECK-MTU: oversized handshake stage without Resource context on the \
-                Link, drop"
+            "oversized handshake stage without Resource context on the Link, drop"
         );
         return;
     };
@@ -277,9 +276,9 @@ pub(super) async fn send_ratchet_stage<T: Transport>(
             }
             Ok(None) => break,
             Err(e) if attempt < 2 => {
-                warn!(error = %e, attempt, "RELAY-DOES-NOT-CHECK-MTU: handshake start_send collision, retry")
+                warn!(error = %e, attempt, "handshake start_send collision, retry")
             }
-            Err(e) => warn!(error = %e, "RELAY-DOES-NOT-CHECK-MTU: handshake start_send failed"),
+            Err(e) => warn!(error = %e, "handshake start_send failed"),
         }
     }
     if let Some((ctx, payload)) = adv {
@@ -326,7 +325,7 @@ pub(super) async fn announce_a4_gate<T: Transport>(
     }
     info!(
         peer = %hex::encode(peer),
-        "A4: handshake from an unverified identity — its PQ bundle first"
+        "handshake from an unverified identity — its PQ bundle first"
     );
     // The peer is alive and has just written: the Link must not go stale because we
     // deferred the answer.
@@ -391,7 +390,7 @@ pub(super) async fn apply_ratchet_actions<T: Transport>(
                 // current session.
                 if let Err(e) = state.store.outbox_clear_retry_frames(dest_hash) {
                     warn!(error = %e,
-                        "MSGR-DELIVERY: frame reset after establish failed");
+                        "frame reset after establish failed");
                 }
                 // PKT-F19: this peer's rows are sendable again: lift the backoff
                 // and push them through with the nearest flush tick.
@@ -582,7 +581,7 @@ pub(super) async fn initiate_ratchet_link<T: Transport>(
                     epoch = fp.epoch,
                     hops = ?hops,
                     lp_wait_s = lp_wait.as_secs(),
-                    "A-S1 S3c: secure session → restore-Link initiated (resume on match)"
+                    "secure session → restore-Link initiated (resume on match)"
                 );
                 return;
             }
@@ -652,7 +651,7 @@ pub(super) async fn initiate_ratchet_link<T: Transport>(
         hops = ?hops,
         lp_wait_s = lp_wait.as_secs(),
         rendezvous = via.is_some(),
-        "A-S4c2: secure session → direct-Link initiated"
+        "secure session → direct-Link initiated"
     );
 }
 
@@ -690,8 +689,7 @@ pub(super) fn note_prekey_intent(
             warn!(
                 dest = %hex::encode(dest_hash),
                 error = %e,
-                "BUNDLE-B-LAZY-PULL: intent not saved (locked store?) — part B will arrive at \
-                    the next meeting"
+                "intent not saved (locked store?) — part B will arrive at the next meeting"
             );
         }
     }
@@ -834,8 +832,7 @@ async fn relink_through<T: Transport>(
             ?hops,
             ?established,
             ?why,
-            "TASK-654: the neighbour a secure session's Link went through dropped it — \
-                restore-Link at once"
+            "the neighbour a secure session's Link went through dropped it — restore-Link at once"
         );
         note_ratchet_link_closed(&mut state.ratchet_registry, link_id, events_tx);
         // TASK-712: what went on it and is unacknowledged goes again once
@@ -895,7 +892,7 @@ pub(super) async fn give_up_silent_links<T: Transport>(
             peer = %hex::encode(peer),
             link_id = %hex::encode(link_id),
             silent_ms = silent.as_millis() as u64,
-            "TASK-917: no answer on the Link, not to the early retry either — session raised again"
+            "no answer on the Link, not to the early retry either — session raised again"
         );
         give_up_link(peer, link_id, me, transport, events_tx, state).await;
     }

@@ -94,7 +94,7 @@ impl StampWork {
                 }
                 // The wrapper task only awaits the blocking one, so this is
                 // a cancellation at shutdown.
-                Err(e) => warn!(error = %e, "TASK-279: stamp task lost"),
+                Err(e) => warn!(error = %e, "stamp task lost"),
             }
         }
         None
@@ -117,7 +117,7 @@ pub(super) async fn on_stamp_done<T: Transport>(
                 Ok([stamp]) => *stamp,
                 other => {
                     warn!(send_id = %upload.send_id, outcome = ?other.err(),
-                        "P3-C.2: stamp work failed — the row stays queued");
+                        "stamp work failed — the row stays queued");
                     return;
                 }
             };
@@ -174,7 +174,7 @@ fn row_awaits_upload(store: &min_store::Store, outbox_id: i64) -> bool {
         Ok(Some(row)) => matches!(row.status, Status::Pending | Status::InFlight),
         Ok(None) => false,
         Err(e) => {
-            warn!(error = %e, outbox_id, "P3-C.2: queue row unreadable after the stamp");
+            warn!(error = %e, outbox_id, "queue row unreadable after the stamp");
             false
         }
     }

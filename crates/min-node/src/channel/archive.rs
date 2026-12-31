@@ -235,7 +235,7 @@ pub fn ingest_upload(
     );
     match put {
         Err(e) => {
-            tracing::warn!(error = %e, "CHANNEL-S3: archive put failed");
+            tracing::warn!(error = %e, "channel: archive put failed");
             refused(ArchiveRefusal::NodeFault)
         }
         Ok(put) if put.full => refused(ArchiveRefusal::ArchiveFull),

@@ -81,7 +81,7 @@ pub fn build_ratchet_datapacket(
             body = plain.len(),
             len = e.len,
             budget = e.max,
-            "PKT-F12: secure packet over the size budget (MLS-over-Link overhead ≈206 B)"
+            "secure packet over the size budget (MLS-over-Link overhead ≈206 B)"
         );
     }
     wire

@@ -614,7 +614,7 @@ pub(super) async fn relay_packet<T: Transport>(
                     "F14: no responder keys — LP not forwarded"),
                 LinkProofRelay::Unverified => tracing::warn!(?from,
                     link_id = %hex::encode(lp.link_id),
-                    "F14: LinkProof signature mismatch — forgery, drop"),
+                    "LinkProof signature mismatch — forgery, drop"),
                 LinkProofRelay::HopLimit => {
                     note_relay_hop_limit(events_tx, from, RelayHopKind::LinkProof)
                 }

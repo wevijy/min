@@ -159,7 +159,7 @@ impl DataDropCounts {
                 "auto_iface: the interface exhausted its budget of unverified IFAC frames for the window \
                  (`IFAC_VERIFY_BUDGET_CAPACITY`/`IFAC_VERIFY_BUDGET_WINDOW`) — the frame is dropped \
                  BEFORE the expensive check (HKDF+Ed25519), without a token decision. This protects against \
-                 CPU amplification (`IFAC-AMPLIFIER`): on an active honest segment the budget \
+                 CPU amplification: on an active honest segment the budget \
                  is sized not to trigger; persistent triggering signals a flood on this \
                  interface, not corrupted traffic from the neighbour"
             }

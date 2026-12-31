@@ -243,13 +243,13 @@ impl NodeApi {
         if store.unreadable_rows_skipped() > 0 {
             tracing::warn!(
                 unreadable = store.unreadable_rows_skipped(),
-                "TASK-303: inbox rows that do not decrypt were left out of the history"
+                "inbox rows that do not decrypt were left out of the history"
             );
         }
         if store.newer_rows_skipped() > 0 {
             tracing::warn!(
                 newer = store.newer_rows_skipped(),
-                "TASK-697: inbox rows a newer Min sealed were left out of the history"
+                "inbox rows a newer Min sealed were left out of the history"
             );
         }
         for e in inbox {
@@ -523,7 +523,7 @@ fn file_name_of(
         return Some(String::from_utf8_lossy(&name).into_owned());
     }
     let info = store.file_info(&file_id?).unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "TASK-468: referenced file unreadable");
+        tracing::warn!(error = %e, "referenced file unreadable");
         None
     });
     info.map(|f| f.name)
@@ -542,7 +542,7 @@ fn reply_quote_of(
         return snippet.map(|q| String::from_utf8_lossy(&q).into_owned());
     };
     store.reply_target_text(peer, target).unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "TASK-433: reply target unreadable");
+        tracing::warn!(error = %e, "reply target unreadable");
         None
     })
 }

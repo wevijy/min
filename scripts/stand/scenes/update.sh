@@ -29,6 +29,6 @@ scene_run() {
     compare_rows contacts-$r $d/contacts-before.txt $d/contacts-after.txt
     pull_journal $r $d/after-journal.txt
     jcount crash-$r $d/after-journal.txt 'E crash: uncaught' eq 0 --after-ms "$mark"
-    jcount unreadable-$r $d/after-journal.txt 'TASK-303|TASK-697' eq 0 --after-ms "$mark"
+    jcount unreadable-$r $d/after-journal.txt 'that do not decrypt were|a newer Min sealed were' eq 0 --after-ms "$mark"
   done
 }

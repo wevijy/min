@@ -404,7 +404,7 @@ pub enum AnnounceVerifyError {
     BadSignature,
     /// With a known ML-DSA key given, the recomputed address differs from
     /// `destination_hash`.
-    #[error("destination_hash does not match the address computed from the card's core keys and the peer's known ML-DSA key (S8c)")]
+    #[error("destination_hash does not match the address computed from the card's core keys and the peer's known ML-DSA key")]
     DestinationMismatch,
 }
 

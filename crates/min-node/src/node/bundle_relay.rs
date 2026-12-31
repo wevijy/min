@@ -89,7 +89,7 @@ async fn take_answer<T: Transport>(
                 peer = %hex::encode(peer),
                 link_id = %hex::encode(link_id),
                 from_owner,
-                "TASK-170: bundle from the storage node bound"
+                "bundle from the storage node bound"
             );
             emit(events_tx, NodeEvent::PqBundleBound { dest_hash: peer });
             emit(events_tx, NodeEvent::PqPrekeyBound { dest_hash: peer });
@@ -106,7 +106,7 @@ async fn take_answer<T: Transport>(
             warn!(
                 peer = %hex::encode(peer),
                 error = %e,
-                "TASK-170: bundle from the storage node refused"
+                "bundle from the storage node refused"
             );
         }
     }
@@ -151,7 +151,7 @@ fn keep(
         Err(e) => warn!(
             peer = %hex::encode(row.dest_hash),
             error = %e,
-            "TASK-170: verified bundle not kept in the cache"
+            "verified bundle not kept in the cache"
         ),
     }
 }
@@ -184,7 +184,7 @@ fn take_push(
             info!(
                 client = %hex::encode(client),
                 ?put,
-                "TASK-170: client's bundle taken from its sync Link"
+                "client's bundle taken from its sync Link"
             );
             None
         }
@@ -196,7 +196,7 @@ fn take_push(
             if let (Some(sink), crate::bundle_relay::PushRefused::Full) = (events_tx, &e) {
                 sink.note_bundle_relay(RelayCounter::CacheRefusedFull);
             }
-            warn!(client = %hex::encode(client), error = %e, "TASK-170: client's bundle push refused");
+            warn!(client = %hex::encode(client), error = %e, "client's bundle push refused");
             None
         }
     }
@@ -268,7 +268,7 @@ pub(super) async fn ask_storage_node<T: Transport>(
         info!(
             peer = %hex::encode(peer),
             link_id = %hex::encode(link_id),
-            "TASK-170: storage node asked for a waiting peer's bundle"
+            "storage node asked for a waiting peer's bundle"
         );
     }
 }
@@ -492,7 +492,7 @@ pub(super) async fn ask_member<T: Transport>(
             peer = %hex::encode(peer),
             member = %hex::encode(member),
             link_id = %hex::encode(link_id),
-            "TASK-170: group member asked for a waiting peer's bundle"
+            "group member asked for a waiting peer's bundle"
         );
     }
 }
@@ -540,7 +540,7 @@ pub(super) fn take_busy(
         link_id = %hex::encode(link_id),
         retry_after,
         peers = peers.len(),
-        "TASK-170: bundle source busy"
+        "bundle source busy"
     );
 }
 
@@ -631,7 +631,7 @@ pub(super) fn busy_packet(
     info!(
         link_id = %hex::encode(link_id),
         retry_after,
-        "TASK-170: bundle request past its share, answered busy"
+        "bundle request past its share, answered busy"
     );
     Some(DataPacket::new_for_link(link_id, wire, min_packet::CONTEXT_PQ_BUNDLE_REQ).to_bytes())
 }

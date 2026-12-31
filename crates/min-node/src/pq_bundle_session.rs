@@ -508,10 +508,10 @@ pub fn boot_own_prekeys(store: &min_store::Store, now_secs: u64) -> (OfflinePrek
     let mut own = match load_own_prekeys(store, now_secs) {
         Ok(own) => own,
         Err(e) => {
-            warn!(error = %e, "PREKEY-ROTATION: own prekey slots unreadable — issuing a fresh epoch");
+            warn!(error = %e, "own prekey slots unreadable — issuing a fresh epoch");
             let fresh = OfflinePrekeyStore::new(now_secs);
             if let Err(e) = store.own_prekeys_save(&fresh.to_bytes()) {
-                warn!(error = %e, "PREKEY-ROTATION: fresh prekey slots not persisted");
+                warn!(error = %e, "fresh prekey slots not persisted");
                 unsaved = true;
             }
             fresh
@@ -540,24 +540,24 @@ pub fn settle_own_prekeys(
     let memory = match OfflinePrekeyStore::from_bytes(&own.to_bytes()) {
         Ok(memory) => memory,
         Err(e) => {
-            warn!(error = %e, "PREKEY-ROTATION: own prekey slots do not round-trip");
+            warn!(error = %e, "own prekey slots do not round-trip");
             return false;
         }
     };
     let merged = match load_own_prekeys(store, now_secs) {
         Ok(disk) => memory.laid_over(disk),
         Err(e) => {
-            warn!(error = %e, "PREKEY-ROTATION: sidecar unreadable on settling — replaced");
+            warn!(error = %e, "prekeys: sidecar unreadable on settling — replaced");
             memory
         }
     };
     if let Err(e) = store.own_prekeys_save(&merged.to_bytes()) {
-        warn!(error = %e, "PREKEY-ROTATION: in-memory prekey slots still not persisted");
+        warn!(error = %e, "in-memory prekey slots still not persisted");
         return false;
     }
     info!(
         epochs = merged.live_epoch_count(),
-        "PREKEY-ROTATION: epoch issued while locked persisted over the sidecar"
+        "prekeys: epoch issued while locked persisted over the sidecar"
     );
     *own = merged;
     true
@@ -601,7 +601,7 @@ pub fn rotate_own_prekeys(
     let mut next = match OfflinePrekeyStore::from_bytes(&own.to_bytes()) {
         Ok(next) => next,
         Err(e) => {
-            warn!(error = %e, "PREKEY-ROTATION: own prekey slots do not round-trip");
+            warn!(error = %e, "own prekey slots do not round-trip");
             return RotationOutcome::default();
         }
     };
@@ -610,7 +610,7 @@ pub fn rotate_own_prekeys(
         return outcome;
     }
     if let Err(e) = store.own_prekeys_save(&next.to_bytes()) {
-        warn!(error = %e, "PREKEY-ROTATION: rotation not persisted — keeping the current epoch");
+        warn!(error = %e, "prekeys: rotation not persisted — keeping the current epoch");
         return RotationOutcome::default();
     }
     *own = next;
@@ -927,9 +927,9 @@ fn return_letters_of_lost_slot(
         Ok(rows) => info!(
             peer = %hex::encode(peer),
             rows,
-            "TASK-922: the peer lost the key it was written to — its letters on the node go again"
+            "the peer lost the key it was written to — its letters on the node go again"
         ),
-        Err(e) => warn!(error = %e, "TASK-922: letters on the node not sent again"),
+        Err(e) => warn!(error = %e, "letters on the node not sent again"),
     }
 }
 

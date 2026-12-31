@@ -50,7 +50,7 @@ pub(super) fn drop_unanswered_on(
         info!(
             link_id = %hex::encode(link_id),
             dropped,
-            "TASK-900: transfers nobody answered dropped, their Link lost its neighbour",
+            "transfers nobody answered dropped, their Link lost its neighbour",
         );
     }
 }
@@ -90,7 +90,7 @@ pub(super) async fn delivery_tick<T: Transport>(
     let due = match store.outbox_due_unacked(now_ms, DELIVERY_TICK_BATCH) {
         Ok(rows) => rows,
         Err(e) => {
-            warn!(error = %e, "MSGR-DELIVERY: fetch of unconfirmed rows failed");
+            warn!(error = %e, "fetch of unconfirmed rows failed");
             return (store, registry, needs_establish);
         }
     };
@@ -110,14 +110,14 @@ pub(super) async fn delivery_tick<T: Transport>(
         // call. Each field is read where it is needed.
         if delivery.queue_expired(row.created_at_ms, now_ms) {
             if let Err(e) = store.outbox_mark_dead(row.id, SendFailReason::Expired.code()) {
-                warn!(error = %e, outbox_id = row.id, "MSGR-DELIVERY: mark_dead failed");
+                warn!(error = %e, outbox_id = row.id, "delivery: mark_dead failed");
                 continue;
             }
             info!(
                 outbox_id = row.id,
                 peer = %hex::encode(row.dest_hash),
                 attempts = row.attempts,
-                "MSGR-DELIVERY: queue term expired — not delivered",
+                "queue term expired — not delivered",
             );
             if let Some(send_id) = row.send_id.clone() {
                 emit(
@@ -167,7 +167,7 @@ pub(super) async fn delivery_tick<T: Transport>(
                 &mut state.delivery.backoff_rng,
             ));
             if let Err(e) = store.outbox_reschedule_unacked(row.id, next_at) {
-                warn!(error = %e, outbox_id = row.id, "TASK-170: post reschedule failed");
+                warn!(error = %e, outbox_id = row.id, "post reschedule failed");
             }
             continue;
         }
@@ -185,7 +185,7 @@ pub(super) async fn delivery_tick<T: Transport>(
             info!(
                 outbox_id = row.id,
                 peer = %hex::encode(row.dest_hash),
-                "TASK-371: session never confirmed by the peer — dropped for a new handshake",
+                "session never confirmed by the peer — dropped for a new handshake",
             );
         }
 
@@ -287,7 +287,7 @@ pub(super) async fn delivery_tick<T: Transport>(
                 // (status + mark) screens them out. A row past the waiting age keeps it.
                 if let Err(e) = store.outbox_clear_waiting_peer(row.id) {
                     warn!(outbox_id = row.id, error = %e,
-                        "OFFLINE-WAIT: wait mark not cleared — the bubble will stay stuck waiting");
+                        "wait mark not cleared — the message will go on showing as waiting");
                 }
             }
             let handoff = target.ok().zip(load_queued_message(&store, row.id));
@@ -313,8 +313,7 @@ pub(super) async fn delivery_tick<T: Transport>(
                         outbox_id = row.id,
                         peer = %hex::encode(row.dest_hash),
                         attempts = row.attempts,
-                        "PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: silence ⇒ envelope to the \
-                            propagation node",
+                        "no answer from the peer ⇒ envelope to the propagation node",
                     );
                 }
             }
@@ -335,7 +334,7 @@ pub(super) async fn delivery_tick<T: Transport>(
                     outbox_id = row.id,
                     peer = %hex::encode(row.dest_hash),
                     link_id = %hex::encode(link_id),
-                    "TASK-643: no answer on a Link whose neighbour left — session raised again",
+                    "no answer on a Link whose neighbour left — session raised again",
                 );
                 ratchet_link::note_ratchet_link_closed(&mut registry, &link_id, events_tx);
                 state.delivery.relinked_from.insert(row.dest_hash, link_id);
@@ -488,7 +487,7 @@ pub(super) async fn delivery_tick<T: Transport>(
         // TASK-889: the early retry is on top of the schedule, not a step of it.
         if let Some(deadline) = early_retry_of {
             if let Err(e) = store.outbox_restart_ack_window(row.id, deadline) {
-                warn!(error = %e, outbox_id = row.id, "TASK-889: ACK window not put back");
+                warn!(error = %e, outbox_id = row.id, "ACK window not put back");
             }
             continue;
         }
@@ -501,7 +500,7 @@ pub(super) async fn delivery_tick<T: Transport>(
             &mut state.delivery.backoff_rng,
         ));
         if let Err(e) = store.outbox_reschedule_unacked(row.id, next_at) {
-            warn!(error = %e, outbox_id = row.id, "MSGR-DELIVERY: reschedule failed");
+            warn!(error = %e, outbox_id = row.id, "delivery: reschedule failed");
         }
     }
     (store, registry, needs_establish)
@@ -548,7 +547,8 @@ fn surface_waiting_for_peer(
     // and "waiting since" must remain the moment of the FIRST one.
     if let Err(e) = store.outbox_mark_waiting_peer(row.id, clock.unix_ms_i64()) {
         warn!(outbox_id = row.id, error = %e,
-            "OFFLINE-WAIT: wait mark not written — the bubble will lie after restart");
+            "wait mark not written — after a restart the message will show as sending, not \
+             waiting");
     }
 }
 
@@ -672,7 +672,7 @@ async fn hand_off_signed_row<T: Transport>(
         info!(
             outbox_id = row.id,
             peer = %hex::encode(row.dest_hash),
-            "TASK-417: delete request ⇒ envelope to the propagation node"
+            "delete request ⇒ envelope to the propagation node"
         );
     }
 }
@@ -716,7 +716,7 @@ pub(super) fn load_queued_message(
         Ok(Some(r)) => r,
         Ok(None) => return None,
         Err(e) => {
-            warn!(error = %e, outbox_id, "MSGR-DELIVERY: queue row unreadable");
+            warn!(error = %e, outbox_id, "delivery: queue row unreadable");
             return None;
         }
     };
@@ -871,7 +871,7 @@ pub(super) fn fail_upload_attempt(
         // The fate of the row is unknown ⇒ stay silent: a `Failed` on a live queue row would
         // be a lie in the UI, while a "Sending" on a dead one will be corrected by the outbox tick.
         Err(e) => warn!(error = %e, outbox_id,
-            "PKT-F9: outbox_mark_dead_unless_queued failed"),
+            "outbox_mark_dead_unless_queued failed"),
     }
 }
 
@@ -896,7 +896,7 @@ pub(super) async fn send_upload_verdict<T: Transport>(
     ) else {
         warn!(
             link_id = %hex::encode(link_id),
-            "PKT-F10b: upload verdict reached, but the Link is already dead — nobody to tell"
+            "upload verdict reached, but the Link is already dead — nobody to tell"
         );
         return;
     };
@@ -910,7 +910,7 @@ pub(super) async fn send_upload_verdict<T: Transport>(
     info!(
         link_id = %hex::encode(link_id),
         code = format!("0x{:02X}", verdict.to_byte()),
-        "PKT-F10b: upload outcome reported to the client"
+        "upload outcome reported to the client"
     );
 }
 
@@ -970,12 +970,12 @@ pub(super) fn expire_upload_verdict_waits(
             link_id = %hex::encode(link_id),
             outbox_id = u.outbox_id,
             send_id = %u.send_id,
-            "TASK-800: no verdict from the node after the upload's proof — uploading anew"
+            "no verdict from the node after the upload's proof — uploading anew"
         );
         // Due at once and still `in_flight`: the tick's hand-off below takes
         // it (`pending` is the opportunistic replay's, not this queue's).
         if let Err(e) = store.outbox_reschedule_unacked(u.outbox_id, now_ms) {
-            warn!(error = %e, outbox_id = u.outbox_id, "TASK-800: row not made due again");
+            warn!(error = %e, outbox_id = u.outbox_id, "row not made due again");
         }
     }
     overdue.len()
@@ -1032,8 +1032,8 @@ pub(super) fn apply_upload_verdict(
         warn!(
             link_id = %hex::encode(link_id),
             outbox_id = tracked.outbox_id,
-            "PKT-F10b: `Accepted` before the upload's Resource proof — bytes not yet handed to \
-                the node, row stays scheduled"
+            "`Accepted` before the upload's Resource proof — bytes not yet handed to the node, \
+             row stays scheduled"
         );
         // TASK-800: kept for the proof; the node will not say it again.
         if let Some(t) = tracked_uploads.get_mut(&link_id) {
@@ -1094,7 +1094,7 @@ pub(super) fn apply_upload_verdict(
             dead, "PKT-F10b: upload rejected by the node — fate of the queue row"
         ),
         Err(e) => warn!(error = %e, outbox_id,
-            "PKT-F10b: outbox_mark_dead_unless_queued failed"),
+            "outbox_mark_dead_unless_queued failed"),
     }
     emit(
         events_tx,
@@ -1139,7 +1139,7 @@ pub(super) fn redrive_delivery_queue(
     let backoff = match store.outbox_redrive_retried(peer_dest, now_ms) {
         Ok(n) => n,
         Err(e) => {
-            warn!(error = %e, "MSGR-DELIVERY: queue re-drive failed");
+            warn!(error = %e, "delivery: queue re-drive failed");
             return;
         }
     };
@@ -1147,7 +1147,7 @@ pub(super) fn redrive_delivery_queue(
         match store.outbox_redrive_unacked(peer_dest, now_ms) {
             Ok(n) => n,
             Err(e) => {
-                warn!(error = %e, "MSGR-DELIVERY: queue re-drive failed");
+                warn!(error = %e, "delivery: queue re-drive failed");
                 0
             }
         }
@@ -1202,7 +1202,7 @@ pub(super) fn redrive_for_new_neighbour(
     match store.outbox_redrive_retried_all(now_ms) {
         Ok(0) => {}
         Ok(rows) => debug!(rows, "TASK-610: new neighbour — queue pulled up"),
-        Err(e) => warn!(error = %e, "TASK-610: queue re-drive failed"),
+        Err(e) => warn!(error = %e, "queue re-drive failed"),
     }
 }
 
@@ -1238,7 +1238,7 @@ pub(super) fn redrive_after_session_up(
             rows = n,
             "PKT-F19: session up — queue removed from backoff",
         ),
-        Err(e) => warn!(error = %e, "PKT-F19: re-drive after establish failed"),
+        Err(e) => warn!(error = %e, "re-drive after establish failed"),
     }
 }
 
@@ -1276,7 +1276,7 @@ pub(super) fn redrive_sent_on_replaced_link(
             rows,
             "TASK-712: the peer replaced the Link — unacked rows sent on it go now",
         ),
-        Err(e) => warn!(error = %e, "TASK-712: re-drive after a replaced Link failed"),
+        Err(e) => warn!(error = %e, "re-drive after a replaced Link failed"),
     }
 }
 
@@ -1323,14 +1323,14 @@ pub(super) fn redrive_on_the_interface_left(
                 info!(
                     peer = %hex::encode(peer),
                     rows,
-                    "TASK-914: the neighbour left one interface, unanswered rows go over the other",
+                    "the neighbour left one interface, unanswered rows go over the other",
                 );
                 state
                     .delivery
                     .ack_waits
                     .wake_in(tokio::time::Instant::now(), Duration::ZERO);
             }
-            Err(e) => warn!(error = %e, "TASK-914: re-drive after a lost interface failed"),
+            Err(e) => warn!(error = %e, "re-drive after a lost interface failed"),
         }
     }
 }
@@ -1406,7 +1406,7 @@ pub(super) async fn send_delivery_acks<T: Transport>(
         ) else {
             warn!(
                 link = %hex::encode(link_id),
-                "MSGR-DELIVERY: Link died before ACK was sent — sender will retry",
+                "Link died before ACK was sent — sender will retry",
             );
             continue;
         };

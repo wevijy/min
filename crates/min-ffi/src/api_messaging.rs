@@ -712,7 +712,7 @@ impl NodeApi {
             peer = %hex::encode(peer_hash),
             cursor = cursor.is_some(),
             send_receipt,
-            "MSGR-READ: chat read on screen"
+            "chat read on screen"
         );
         let Some(read_to_f64) = cursor.filter(|_| send_receipt) else {
             return Ok(()); // receipts off, or nothing from the peer to acknowledge

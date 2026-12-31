@@ -93,7 +93,7 @@ pub(super) async fn request_secure_session<T: Transport>(
                 .insert(dest_hash, tokio::time::Instant::now());
             info!(
                 dest = %hex::encode(dest_hash),
-                "A-S4c2-miss-resume: no path — PathRequest broadcast, waiting for resolve"
+                "no path — PathRequest broadcast, waiting for resolve"
             );
         }
         // ANNOUNCE-A5: a bundle pull started, so the handshake request stays
@@ -178,7 +178,7 @@ pub(super) async fn on_command<T: Transport>(
         // the god signature handle_command.
         NodeCommand::SetBackgroundDelivery { enabled } => {
             state.device.background_delivery = enabled;
-            info!(enabled, "FT-net4: state.background_delivery toggle applied");
+            info!(enabled, "state.background_delivery toggle applied");
             // TASK-484: off means no download under the lock, so the file
             // key copies the lock minted go now, locked or not.
             if !enabled {
@@ -192,15 +192,12 @@ pub(super) async fn on_command<T: Transport>(
         // only by the delivery tick).
         NodeCommand::SetBackgroundResend { enabled } => {
             state.device.background_resend = enabled;
-            info!(
-                enabled,
-                "MSGR-DELIVERY: state.background_resend toggle applied"
-            );
+            info!(enabled, "delivery: state.background_resend toggle applied");
         }
         // TASK-332: loop-local, like the toggles above.
         NodeCommand::SetFileLimits { limits } => {
             state.device.file_limits = limits;
-            info!(?limits, "TASK-332: file limits applied");
+            info!(?limits, "file limits applied");
         }
         // TASK-333: the row moves now; the Link is raised right away rather
         // than at the next outbox tick, the user is looking at the bubble.
@@ -246,13 +243,7 @@ pub(super) async fn on_command<T: Transport>(
             if previous.is_none_or(|(r, p)| {
                 r.charging != reading.charging || r.metered != reading.metered || p != prefs
             }) {
-                info!(
-                    ?reading,
-                    ?prefs,
-                    ?egress,
-                    ?today,
-                    "TRANSPORT-BATTERY-AWARE: power state pushed"
-                );
+                info!(?reading, ?prefs, ?egress, ?today, "power state pushed");
             } else {
                 debug!(
                     ?reading,
@@ -285,7 +276,7 @@ pub(super) async fn on_command<T: Transport>(
             match state.store.outbox_revive_for_resend(&send_id, now_ms) {
                 Ok(Some(id)) => {
                     info!(outbox_id = id, %send_id,
-                                "MSGR-DELIVERY: manual retry — row revived");
+                                "manual retry — row revived");
                     emit(
                         events_tx,
                         NodeEvent::SendReceipt {
@@ -302,7 +293,7 @@ pub(super) async fn on_command<T: Transport>(
                                 "MSGR-DELIVERY: retry without a matching row");
                 }
                 Err(e) => {
-                    warn!(error = %e, %send_id, "MSGR-DELIVERY: retry failed");
+                    warn!(error = %e, %send_id, "delivery: retry failed");
                     // TASK-274: the app set the bubble to "sending" and
                     // waits for a receipt; the row was not revived.
                     emit(
@@ -428,7 +419,7 @@ pub(super) async fn on_command<T: Transport>(
             );
             info!(
                 status_len = state.device.profile_status.len(),
-                "MSGR-PROFILE: self status updated"
+                "self status updated"
             );
         }
         // OPT-2-followup: MLS encrypt + CAS-save go into
@@ -500,7 +491,7 @@ pub(super) async fn on_command<T: Transport>(
                     file.with_holder(holder)
                 }
                 Err(reason) => {
-                    warn!(send_id = %send_id, %reason, "TASK-332: file send refused");
+                    warn!(send_id = %send_id, %reason, "file send refused");
                     emit(
                         events_tx,
                         NodeEvent::SendReceipt {
@@ -785,7 +776,7 @@ pub(super) async fn handle_command<T: Transport>(
             // the lock opens it.
             super::seal_held_mirror_to_self(me, &state.store);
             state.store.lock();
-            info!("SEC-9: Store locked — DEK zeroed, new seal/open will be rejected");
+            info!("Store locked — DEK zeroed, new seal/open will be rejected");
         }
         NodeCommand::ForgetContact { peer_hash } => contact::forget(state, events_tx, peer_hash),
         NodeCommand::BlockContact { peer_hash } => contact::block(state, peer_hash),

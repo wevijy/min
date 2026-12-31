@@ -115,7 +115,7 @@ pub(super) async fn send<T: Transport>(
                 warn!(
                     peer = %hex::encode(peer),
                     bytes,
-                    "PROP-PEER-PQ-CHANNEL: the hold for this attempt is full — the body is dropped"
+                    "node sync: the hold for this attempt is full — the body is dropped"
                 );
             }
         }
@@ -123,7 +123,7 @@ pub(super) async fn send<T: Transport>(
             peer = %hex::encode(peer),
             ?reason,
             bytes = body.len(),
-            "PROP-PEER-PQ-CHANNEL: no session — the body does not leave this node"
+            "node sync: no session — the body does not leave this node"
         ),
     }
     answer
@@ -201,7 +201,7 @@ async fn send_body<T: Transport>(
                     peer = %hex::encode(session.peer),
                     link_id = %hex::encode(link_id),
                     bytes = body.len(),
-                    "PROP-PEER-PQ-CHANNEL: body sent over the session"
+                    "node sync: body sent over the session"
                 );
                 return;
             }
@@ -214,6 +214,6 @@ async fn send_body<T: Transport>(
     warn!(
         peer = %hex::encode(session.peer),
         link_id = %hex::encode(link_id),
-        "PROP-PEER-PQ-CHANNEL: body not sent"
+        "node sync: body not sent"
     );
 }

@@ -97,7 +97,7 @@ pub(super) async fn serve<T: Transport>(
         Ok(None) => {
             info!(
                 link_id = %hex::encode(link_id),
-                "TASK-822: file request asked again — its answer is going out"
+                "file request asked again — its answer is going out"
             );
             return;
         }
@@ -108,7 +108,7 @@ pub(super) async fn serve<T: Transport>(
             info!(
                 link_id = %hex::encode(link_id),
                 bytes = answer.len(),
-                "TASK-333: file segment served"
+                "file segment served"
             );
             // TASK-334: the request is the receiver's progress; told once
             // per segment served, nothing sent for it.
@@ -122,7 +122,7 @@ pub(super) async fn serve<T: Transport>(
             if let Some(file_id) = served_whole {
                 let now_ms = clock.unix_ms_i64();
                 if let Err(e) = state.store.pn_file_mark_served(&file_id, now_ms) {
-                    warn!(error = %e, "TASK-336: held file not marked served");
+                    warn!(error = %e, "held file not marked served");
                 }
             }
             return;
@@ -133,7 +133,7 @@ pub(super) async fn serve<T: Transport>(
     info!(
         link_id = %hex::encode(link_id),
         ?refusal,
-        "TASK-333: file request not served"
+        "file request not served"
     );
     let (Some(role), Some(key)) = (
         state.link_registry.get(&link_id).map(|s| s.role),
@@ -277,10 +277,10 @@ async fn read_segment(job: ServeJob) -> Result<Vec<u8>, Refusal> {
 /// retries a `Busy`.
 fn read_refusal(e: std::io::Error) -> Refusal {
     if e.kind() == std::io::ErrorKind::NotFound {
-        warn!(error = %e, "TASK-333: sealed file gone — not served");
+        warn!(error = %e, "sealed file gone — not served");
         Refusal::NotServed
     } else {
-        warn!(error = %e, "TASK-582: sealed file unreadable now — busy");
+        warn!(error = %e, "sealed file unreadable now — busy");
         Refusal::Busy
     }
 }
@@ -321,7 +321,7 @@ async fn start_segment<T: Transport>(
                 return true;
             }
             Ok(None) => return true,
-            Err(e) => warn!(error = %e, "TASK-333: segment start_send failed"),
+            Err(e) => warn!(error = %e, "file pull: segment start_send failed"),
         }
     }
     false
@@ -379,14 +379,14 @@ pub(super) fn end_on_failed_link(
     if pause.is_zero() {
         info!(
             file_id = %hex::encode(pull.file_id),
-            "TASK-795: pull's Link came up without a PQ session — resumes on a new Link"
+            "file pull's Link came up without a PQ session — resumes on a new Link"
         );
         return;
     }
     info!(
         file_id = %hex::encode(pull.file_id),
         pause_secs = pause.as_secs(),
-        "TASK-706: pull's Link came up without a PQ session — resumes after a pause"
+        "file pull's Link came up without a PQ session — resumes after a pause"
     );
     let status = FileTransferStatus::Waiting {
         retry_in_secs: pause.as_secs(),
@@ -416,13 +416,13 @@ pub(super) fn end_on_stale(
     match pause {
         None => info!(
             file_id = %hex::encode(pull.file_id),
-            "TASK-701: pull's Link stopped answering — resumes on a new Link"
+            "file pull's Link stopped answering — resumes on a new Link"
         ),
         Some(pause) => {
             info!(
                 file_id = %hex::encode(pull.file_id),
                 pause_secs = pause.as_secs(),
-                "TASK-701: pull's Link stopped answering again without progress — resumes after a pause"
+                "file pull's Link stopped answering again without progress — resumes after a pause"
             );
             let status = FileTransferStatus::Waiting {
                 retry_in_secs: pause.as_secs(),
@@ -479,12 +479,12 @@ fn may_download(
         ),
     };
     if let Err(e) = set_state(state, &t.file_id, next, now_ms) {
-        warn!(error = %e, "TASK-333: pull state not recorded");
+        warn!(error = %e, "file pull state not recorded");
     }
     info!(
         file_id = %hex::encode(t.file_id),
         ?status,
-        "TASK-333: download waits or stops"
+        "download waits or stops"
     );
     note(events_tx, t.file_id, status);
     false
@@ -606,7 +606,7 @@ pub(super) async fn start_pulls<T: Transport>(
                     peer = %hex::encode(source),
                     from_holder,
                     from_segment = t.next_segment,
-                    "TASK-333: pull starts"
+                    "file pull starts"
                 );
             }
             Err(_) => {
@@ -706,7 +706,7 @@ fn hold_locked_ref(
     if chunks > 0 && !crate::handlers::held_chunks_open(&partial, reference, chunks) {
         warn!(
             file_id = %hex::encode(file_id),
-            "TASK-770: a partial file that does not open under this reference — removed"
+            "a partial file that does not open under this reference — removed"
         );
         let _ = std::fs::remove_file(&partial);
         next_segment = 0;
@@ -724,7 +724,7 @@ fn hold_locked_ref(
     info!(
         file_id = %hex::encode(file_id),
         from_segment = transfer.next_segment,
-        "TASK-770: a file reference that came under the lock is pulled from its sealed copy"
+        "a file reference that came under the lock is pulled from its sealed copy"
     );
     state.file_pulls.locked.insert(fp::LockedPull {
         transfer,
@@ -768,7 +768,7 @@ pub(super) fn seal_key_copies(me: &PrivateIdentity, state: &NodeLoopState) {
     let pending = match state.store.file_transfers_pending() {
         Ok(pending) => pending,
         Err(e) => {
-            warn!(error = %e, "TASK-484: pulls not listed — they wait for unlock");
+            warn!(error = %e, "file pulls not listed — they wait for unlock");
             return;
         }
     };
@@ -789,7 +789,7 @@ pub(super) fn seal_key_copies(me: &PrivateIdentity, state: &NodeLoopState) {
             warn!(
                 file_id = %hex::encode(t.file_id),
                 error = %error,
-                "TASK-484: no key copy — the pull waits for unlock"
+                "file pull: no key copy — the pull waits for unlock"
             );
         }
     }
@@ -812,11 +812,11 @@ pub(super) fn erase_key_copies(state: &NodeLoopState, why: &'static str) {
         });
     match erased {
         Ok(0) => {}
-        Ok(n) => info!(n, why, "TASK-484: file key copies erased"),
+        Ok(n) => info!(n, why, "file key copies erased"),
         Err(e) => warn!(
             error = %e,
             why,
-            "TASK-484: file key copies not erased — the next tick tries again"
+            "file key copies not erased — the next tick tries again"
         ),
     }
 }
@@ -876,7 +876,7 @@ async fn send_request<T: Transport>(
     if !may_run(&file_id, state) {
         info!(
             file_id = %hex::encode(file_id),
-            "TASK-483: store locked — the pull waits for unlock"
+            "file pull: store locked — the pull waits for unlock"
         );
         state.file_pulls.end(&link_id, None);
         return None;
@@ -1026,7 +1026,7 @@ pub(super) async fn on_answer<T: Transport>(
             warn!(
                 link_id = %hex::encode(link_id),
                 bytes = raw.len(),
-                "TASK-333: a Resource that answers no request — refused"
+                "file pull: a Resource that answers no request — refused"
             );
             return;
         }
@@ -1044,7 +1044,7 @@ pub(super) async fn on_answer<T: Transport>(
                 file_id = %hex::encode(file_id),
                 segment,
                 error = %error,
-                "TASK-483: segment dropped — its file key does not open"
+                "segment dropped — its file key does not open"
             );
             state.file_pulls.end(&link_id, None);
             return;
@@ -1089,7 +1089,7 @@ pub(super) async fn on_answer<T: Transport>(
                     elapsed_ms = link_ms,
                     link_bytes,
                     from_holder,
-                    "TASK-333: file pulled whole"
+                    "file pulled whole"
                 );
                 note(events_tx, file_id, FileTransferStatus::Done);
                 send_file_got(me, clock, transport, events_tx, state, row.peer, file_id).await;
@@ -1118,7 +1118,7 @@ pub(super) async fn on_answer<T: Transport>(
         Ok(Written::Gap) => {
             warn!(
                 file_id = %hex::encode(file_id),
-                "TASK-333: partial file shorter than its progress — the pull starts over"
+                "partial file shorter than its progress — the pull starts over"
             );
             if !state.file_pulls.locked.restart(&file_id) {
                 let _ = state.store.file_transfer_restart(&file_id, now_ms);
@@ -1129,7 +1129,7 @@ pub(super) async fn on_answer<T: Transport>(
             warn!(
                 file_id = %hex::encode(file_id),
                 segment,
-                "TASK-333: a served segment did not open — the pull stops"
+                "file pull: a served segment did not open — the pull stops"
             );
             let _ = set_state(state, &file_id, TransferState::Refused, now_ms);
             state.file_pulls.end(&link_id, None);
@@ -1142,7 +1142,7 @@ pub(super) async fn on_answer<T: Transport>(
             );
         }
         Err(e) => {
-            warn!(error = %e, "TASK-333: segment not written — resumes later");
+            warn!(error = %e, "file pull: segment not written — resumes later");
             end_for_retry(&link_id, now, events_tx, state);
         }
     }
@@ -1194,7 +1194,7 @@ pub(super) fn on_response(
                 file_id = %hex::encode(pull.file_id),
                 peer = %hex::encode(pull.peer),
                 from_holder = pull.from_holder,
-                "TASK-333: the sender does not serve this file"
+                "the sender does not serve this file"
             );
             // TASK-336: with a holder, one refusal turns to the other
             // source; the holder may not have the whole file yet, or the
@@ -1240,7 +1240,7 @@ pub(super) async fn drive<T: Transport>(
     for pull in state.file_pulls.take_stalled(now) {
         info!(
             file_id = %hex::encode(pull.file_id),
-            "TASK-333: pull stalled — resumes later"
+            "file pull stalled — resumes later"
         );
         note_waiting(events_tx, pull.file_id);
     }
@@ -1256,7 +1256,7 @@ pub(super) async fn drive<T: Transport>(
         if let Some(pull) = end_for_retry(&link, now, events_tx, state) {
             info!(
                 file_id = %hex::encode(pull.file_id),
-                "TASK-333: pull's Link gone — resumes later"
+                "file pull's Link gone — resumes later"
             );
         }
     }
@@ -1289,7 +1289,7 @@ pub(super) async fn drive<T: Transport>(
     for link in unanswered {
         info!(
             link_id = %hex::encode(link),
-            "TASK-437: pull request unanswered — asked again"
+            "file pull request unanswered — asked again"
         );
         if send_request(link, clock, transport, state).await.is_some() {
             state.file_pulls.note_reasked(&link, now);
@@ -1339,9 +1339,18 @@ pub(super) async fn move_to_faster<T: Transport>(
         info!(
             file_id = %hex::encode(pull.file_id),
             link_id = %hex::encode(link),
-            "TASK-856: the pull's peer is next to this node over Wi-Fi — the pull moves to a new Link"
+            "file pull: the pull's peer is next to this node over Wi-Fi — the pull moves to a \
+             new Link"
         );
-        super::pq_upgrade::close_link(link, None, transport, events_tx, state, "TASK-856").await;
+        super::pq_upgrade::close_link(
+            link,
+            None,
+            transport,
+            events_tx,
+            state,
+            "pull moved to Wi-Fi",
+        )
+        .await;
         moved = true;
     }
     moved
@@ -1380,7 +1389,7 @@ pub(super) fn accept(
         }
         Ok(false) => false,
         Err(e) => {
-            warn!(error = %e, "TASK-333: download not accepted");
+            warn!(error = %e, "download not accepted");
             false
         }
     }
@@ -1400,12 +1409,12 @@ pub(super) fn pause(
         .file_transfer_pause(&file_id, clock.unix_ms_i64())
     {
         Ok(true) => {
-            info!(file_id = %hex::encode(file_id), "TASK-334: download paused");
+            info!(file_id = %hex::encode(file_id), "download paused");
             state.file_pulls.note_paused(&file_id);
             note(events_tx, file_id, FileTransferStatus::AskToDownload);
         }
         Ok(false) => {}
-        Err(e) => warn!(error = %e, "TASK-334: download not paused"),
+        Err(e) => warn!(error = %e, "download not paused"),
     }
 }
 

@@ -127,7 +127,7 @@ pub(super) fn on_prekey_rotation(
         info!(
             rotated_to = ?outcome.rotated_to,
             pruned = outcome.pruned.len(),
-            "PREKEY-ROTATION: periodic tick rotated/pruned own offline prekey slots"
+            "periodic tick rotated/pruned own offline prekey slots"
         );
     }
     let relay = &mut state.bundles.bundle_relay;
@@ -616,7 +616,7 @@ pub(super) async fn on_files_gc(
     match pn {
         Ok(n) if n > 0 => tracing::debug!(removed = n, "TASK-336: held files GC"),
         Ok(_) => {}
-        Err(e) => warn!(error = %e, "TASK-336: held files GC failed"),
+        Err(e) => warn!(error = %e, "held files GC failed"),
     }
     match result {
         Ok(n) if n > 0 => tracing::debug!(removed = n, "files GC"),
@@ -806,7 +806,7 @@ async fn refresh_rendezvous_seeks<T: Transport>(
     {
         Ok(peers) => peers,
         Err(e) => {
-            warn!(error = %e, "TASK-614: fetch of waiting peers failed");
+            warn!(error = %e, "fetch of waiting peers failed");
             return;
         }
     };
@@ -1568,7 +1568,7 @@ pub(super) async fn on_sync_debt<T: Transport>(
     {
         return;
     }
-    info!("BOOT-SYNC: a mailbox sync is due — the last one did not finish, a neighbour or a session came, or the online pull (TASK-761)");
+    info!("a mailbox sync is due — the last one did not finish, a neighbour or a session came, or the online pull");
     begin_propagation_sync(
         clock,
         my_lxmf_dest,

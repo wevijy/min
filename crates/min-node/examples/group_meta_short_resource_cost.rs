@@ -245,8 +245,7 @@ fn main() {
 
         assert!(
             under_budget,
-            "{} must be GABARIT-SIZED (short) — otherwise it is not the class that the \
-                GROUP-META-SIZE-CLASS-VISIBLE question is about",
+            "{} must fit in one packet — otherwise it is not the short meta this example measures",
             case.label,
         );
         all_frame_counts.push(frames.len());

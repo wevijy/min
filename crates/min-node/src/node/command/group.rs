@@ -181,8 +181,8 @@ pub(super) async fn send_message<T: Transport>(
             group = %hex::encode(&group_id),
             ciphertext_len = ciphertext.len(),
             cap = min_lxmf::MAX_GROUP_MSG_BYTES,
-            "GROUP-WIRE-NO-SIZE-GATE: group message over the cap of min:mls_app_msg — \
-                the field would have been cut silently, send cancelled"
+            "group message over the cap of min:mls_app_msg — the field would have been cut \
+             silently, send cancelled"
         );
         emit(
             events_tx,
@@ -427,8 +427,7 @@ pub(super) async fn send_message<T: Transport>(
             wire_sent,
             held,
             dropped,
-            "QUEUE-1: some copies of the group message were dropped by overflow of the \
-                held queue"
+            "some copies of the group message were dropped by overflow of the held queue"
         );
     }
     // F5-group-history-ffi: persist the outgoing message — even if not a single
@@ -447,7 +446,7 @@ pub(super) async fn send_message<T: Transport>(
             msg_ts_ms,
             msg_ts_ms,
         ) {
-            tracing::warn!(error = %e, "F5 group_inbox_insert (outgoing) failed");
+            tracing::warn!(error = %e, "group_inbox_insert (outgoing) failed");
         }
     }
     emit(events_tx, NodeEvent::SendReceipt { send_id, status });

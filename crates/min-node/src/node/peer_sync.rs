@@ -100,14 +100,14 @@ async fn drive_peer<T: Transport>(
             if state.propagation.peer_rounds.awaits_offer(&peer) {
                 warn!(
                     peer = %hex::encode(peer),
-                    "PROP-OFFER-WIRE: the offer went unanswered — round written off"
+                    "node sync: the offer went unanswered — round written off"
                 );
                 super::prop_offer::note_offer_timeout(peer, now_ms, events_tx, state);
                 return;
             }
             warn!(
                 peer = %hex::encode(peer),
-                "PROP-PEER-SYNC: round written off by its deadline"
+                "node sync: round written off by its deadline"
             );
             end_round_unreachable(peer, now_ms, events_tx, state);
             return;
@@ -165,7 +165,7 @@ async fn drive_peer<T: Transport>(
     let cursor = match state.store.propagation_peer_cursor(&peer) {
         Ok(c) => c,
         Err(e) => {
-            warn!(error = %e, peer = %hex::encode(peer), "PROP-PEER-SYNC: cursor unreadable");
+            warn!(error = %e, peer = %hex::encode(peer), "node sync: cursor unreadable");
             return;
         }
     };
@@ -175,7 +175,7 @@ async fn drive_peer<T: Transport>(
     {
         Ok(p) => p,
         Err(e) => {
-            warn!(error = %e, peer = %hex::encode(peer), "PROP-PEER-SYNC: page unreadable");
+            warn!(error = %e, peer = %hex::encode(peer), "node sync: page unreadable");
             return;
         }
     };
@@ -301,7 +301,7 @@ async fn on_acquired<T: Transport>(
             info!(
                 peer = %hex::encode(peer),
                 ?reason,
-                "PROP-PEER-SYNC: no session with the peer"
+                "node sync: no session with the peer"
             );
             end_round_unreachable(peer, now_ms, events_tx, state);
         }
@@ -349,7 +349,7 @@ pub(super) async fn push_next_body<T: Transport>(
                         continue;
                     }
                     Err(e) => {
-                        warn!(error = %e, "PROP-PEER-SYNC: body unreadable — round ends");
+                        warn!(error = %e, "node sync: body unreadable — round ends");
                         state.propagation.peer_rounds.end(&peer);
                         return;
                     }
@@ -440,7 +440,7 @@ pub(super) async fn on_peer_verdict<T: Transport>(
                     info!(
                         peer = %hex::encode(peer),
                         ?reason,
-                        "PROP-PEER-SYNC: the peer refused a body — the row is cleared for it"
+                        "node sync: the peer refused a body — the row is cleared for it"
                     );
                     count(events_tx, PeerSyncCounter::BodyRefused);
                 }
@@ -470,7 +470,7 @@ fn advance_cursor(peer: [u8; ADDRESS_LEN], seq: i64, state: &mut NodeLoopState) 
             error = %e,
             peer = %hex::encode(peer),
             seq,
-            "PROP-PEER-SYNC: cursor did not move — the row will be offered again"
+            "node sync: cursor did not move — the row will be offered again"
         );
     }
 }

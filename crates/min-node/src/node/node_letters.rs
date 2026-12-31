@@ -75,7 +75,7 @@ pub(super) async fn drive<T: Transport>(
                 super::ask_for_part_b(peer, now, transport, events_tx, state).await;
             }
             Ok(false) => {}
-            Err(e) => warn!(error = %e, "TASK-922: letters on the node not looked up"),
+            Err(e) => warn!(error = %e, "letters on the node not looked up"),
         }
     }
 }

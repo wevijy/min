@@ -18,7 +18,7 @@ fn start_vanilla_after_refusal(
 ) -> bool {
     info!(
         dest = %hex::encode(peer),
-        "TASK-469: restore-LR refused by the responder → BUNDLE on the same Link"
+        "restore-LR refused by the responder → BUNDLE on the same Link"
     );
     // SIM-FIND-9, as `initiate_ratchet_link` does it: with no LR left in
     // flight to `peer`, a pre-LP `PendingInitiator` is an orphan.
@@ -314,13 +314,13 @@ pub(super) async fn on_link_proof<T: Transport>(
                         info!(
                             peer = %hex::encode(peer),
                             link_id = %hex::encode(link_id),
-                            "A3b: Link up → PQ-bundle requested"
+                            "Link up → PQ-bundle requested"
                         );
                     }
                     None => {
                         warn!(?from,
                                             link_id = %hex::encode(lp.link_id),
-                                            "A3b: LP verify failed — bundle pull aborted");
+                                            "LP verify failed — bundle pull aborted");
                         emit(
                             events_tx,
                             NodeEvent::PqBundleFailed {

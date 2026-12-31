@@ -35,7 +35,7 @@ pub(super) async fn add<T: Transport>(
         tracing::info!(
             peer = %hex::encode(member_dest_hash),
             group = %hex::encode(&group_id),
-            "GROUP-FS F10 S2: AddGroupMember reject — target is blocked",
+            "AddGroupMember reject — target is blocked",
         );
         emit(
             events_tx,
@@ -512,7 +512,7 @@ async fn dispatch_member_block<T: Transport>(
                 member = %hex::encode(member_dest_hash),
                 blocked,
                 reason = ?reason,
-                "GROUP-ROLES S6c: member_block rejected (fail-closed)",
+                "group: member_block rejected (fail-closed)",
             );
             emit(
                 events_tx,

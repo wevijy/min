@@ -94,7 +94,7 @@ pub enum StoreError {
     /// encrypted columns is rejected — otherwise passthrough would write plaintext
     /// to disk (silent at-rest downgrade). Higher-layer retransmit covers the loss
     /// (LXMF stamps, propagation re-pull). Reactive caller: warn+drop.
-    #[error("store locked (DEK cleared by APPLOCK)")]
+    #[error("store locked (the app lock cleared its key)")]
     Locked,
     /// A-S1-persist S2: CAS-save rejected — a newer version is already on disk,
     /// or expected mismatch. Indicates either a rollback attempt or a race

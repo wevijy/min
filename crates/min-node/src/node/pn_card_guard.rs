@@ -50,7 +50,7 @@ async fn pn_card_does_not_depend_on_the_peer_list() {
     assert_eq!(
         decoded.max_file_bytes,
         crate::config::DEFAULT_MAX_FILE_BYTES,
-        "TASK-336: the card announces the per-file limit"
+        "the card announces the per-file limit"
     );
 
     // Live control: the instrument tells the cards apart. The stamp cost in the card travels,
@@ -75,7 +75,7 @@ async fn pn_card_does_not_depend_on_the_peer_list() {
         assert_eq!(
             propagation_app_data(&with_peers, "pn-a", clock, &me),
             card_alone,
-            "F8(a): the peer list ({} items) leaked into the PN card — peering became visible on \
+            "the peer list ({} items) leaked into the PN card — peering became visible on \
                 air",
             peers.len()
         );

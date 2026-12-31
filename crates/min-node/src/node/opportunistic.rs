@@ -96,7 +96,7 @@ pub(super) async fn send_opportunistic<T: Transport>(
                 dest_hash = %hex::encode(dest_hash),
                 held = q.len(),
                 cap = MAX_BLOCKED_SENDS_PER_PEER,
-                "QUEUE-1: held queue for the peer full — send LOST (this flow has no retry)"
+                "held queue for the peer full — send LOST (this flow has no retry)"
             );
             return OpportunisticSend::Dropped;
         }
@@ -113,8 +113,7 @@ pub(super) async fn send_opportunistic<T: Transport>(
             tracing::warn!(
                 dest_hash = %hex::encode(dest_hash),
                 error = %error,
-                "A5-HOLD: held send not written to the durable mirror — survives the hold, but \
-                    not a restart"
+                "held send not written to the durable mirror — survives the hold, but not a restart"
             );
         }
         tracing::debug!(
@@ -129,7 +128,7 @@ pub(super) async fn send_opportunistic<T: Transport>(
     // carrying envelope no leg takes is lost, and counted where it was
     // refused (§8: there is no classic fallback).
     let prekey = store.known_dest_prekey(dest_hash).unwrap_or_else(|e| {
-        warn!(error = %e, "TASK-170: peer prekey unreadable, sealing without it");
+        warn!(error = %e, "peer prekey unreadable, sealing without it");
         None
     });
     let prekey = fit_prekey(prekey, &push.pairs.proofs, &dest_hash);
@@ -337,8 +336,8 @@ pub(super) async fn send_opportunistic<T: Transport>(
             dest_hash = %hex::encode(dest_hash),
             len = e.len,
             budget = e.max,
-            "GROUP-WIRE-NO-SIZE-GATE: opportunistic packet over the size budget — will pass over \
-                TCP/BLE, but not over an RNS interface with MTU 500"
+            "opportunistic packet over the size budget — will pass over TCP/BLE, but not over an \
+             interface with MTU 500"
         );
     }
     // Observability (the silent-drop class, cf. HDLC frame loss): broadcast returns the number of
@@ -407,8 +406,7 @@ pub(super) fn enforce_secure_send_caps(
                 victim = %hex::encode(v),
                 evicted = n,
                 cap = MAX_PENDING_SECURE_SEND_PEERS,
-                "QUEUE-3: fast 1-1 queue full by number of recipients — oldest evicted to the \
-                    durable path"
+                "fast 1-1 queue full by number of recipients — oldest evicted to the durable path"
             );
         }
     }
@@ -419,8 +417,7 @@ pub(super) fn enforce_secure_send_caps(
         warn!(
             dest = %hex::encode(recipient),
             cap = MAX_PENDING_SECURE_SEND_PER_PEER,
-            "QUEUE-3: fast queue to the recipient full — oldest message evicted to the durable \
-                path"
+            "fast queue to the recipient full — oldest message evicted to the durable path"
         );
     }
     evicted

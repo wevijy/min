@@ -132,8 +132,8 @@ pub fn announce_wire_observed(packet: &AnnouncePacket, path: &'static str) -> Ve
             path,
             len = e.len,
             budget = e.max,
-            "ANNOUNCE-SEND-NO-MTU-GATE: own card over the relay budget — it goes out over \
-                TCP/BLE, but will not pass MTU 500 past the first relay"
+            "own card over the relay budget — it goes out over TCP/BLE, but will not pass MTU \
+             500 past the first relay"
         );
     }
     wire

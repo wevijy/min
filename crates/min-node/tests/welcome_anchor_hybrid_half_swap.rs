@@ -55,7 +55,7 @@ const DECISION_MARKERS: &[&str] = &[
     "Welcome dedup",
     "welcome refused",
     "joined group via Welcome",
-    "HUNT-C2",
+    "incoming commit rejected",
     "commit applied",
     "commit from the future",
 ];

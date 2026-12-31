@@ -144,7 +144,7 @@ fn carry_pair(
             warn!(
                 dest = %hex::encode(target.dest),
                 error = %e,
-                "TASK-170: carrying envelope not sealed"
+                "carrying envelope not sealed"
             );
             return None;
         }

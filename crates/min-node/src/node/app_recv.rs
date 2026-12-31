@@ -468,7 +468,7 @@ pub(super) fn referenced_file_name(
     file_id: Option<[u8; min_lxmf::FILE_REF_ID_LEN]>,
 ) -> Option<String> {
     let info = store.file_info(&file_id?).unwrap_or_else(|e| {
-        warn!(error = %e, "TASK-468: referenced file unreadable");
+        warn!(error = %e, "referenced file unreadable");
         None
     });
     info.map(|f| f.name)
@@ -611,7 +611,7 @@ pub(super) fn apply_incoming_file_got(
             file_id = %hex::encode(file_id),
             "TASK-338: \"downloaded\" for a file not sent to this peer, or again — ignored",
         ),
-        Err(e) => warn!(error = %e, "TASK-338: file_ack_record failed"),
+        Err(e) => warn!(error = %e, "file_ack_record failed"),
     }
 }
 
@@ -637,7 +637,7 @@ pub(super) fn apply_incoming_heard(
                 count,
             },
         ),
-        Err(e) => warn!(error = %e, "TASK-426: outbox_mark_heard failed (heard-receipt drop)"),
+        Err(e) => warn!(error = %e, "outbox_mark_heard failed (heard-receipt drop)"),
     }
 }
 
@@ -650,7 +650,7 @@ pub(super) fn apply_incoming_delivery_ack(
     let found = match store.outbox_by_msg_hash(&msg_hash, &peer_hash) {
         Ok(v) => v,
         Err(e) => {
-            warn!(error = %e, "MSGR-DELIVERY: lookup by msg_hash failed — ACK lost");
+            warn!(error = %e, "lookup by msg_hash failed — ACK lost");
             return None;
         }
     };
@@ -663,7 +663,7 @@ pub(super) fn apply_incoming_delivery_ack(
         return None;
     };
     if let Err(e) = store.outbox_mark_delivered(outbox_id, min_store::outbox::ProofKind::Lxmf) {
-        warn!(error = %e, outbox_id, "MSGR-DELIVERY: mark_delivered failed");
+        warn!(error = %e, outbox_id, "delivery: mark_delivered failed");
         return None;
     }
     debug!(
@@ -966,8 +966,7 @@ pub(super) async fn start_over_with_stale_sender<T: Transport>(
     }
     warn!(
         peer = %hex::encode(dest_hash),
-        "TASK-177: peer sealed a new message under a spent generation \
-         (rolled-back state) — new session",
+        "peer sealed a new message under a spent generation (rolled-back state) — new session",
     );
     command::request_secure_session(dest_hash, me, transport, events_tx, state).await;
 }
@@ -983,7 +982,7 @@ pub(super) fn emit_session_desync(
         peer = %hex::encode(dest_hash),
         own_epoch,
         peer_epoch,
-        "A-S1: session diverged — several messages in a row did not open",
+        "session diverged — several messages in a row did not open",
     );
     emit(
         tx,
@@ -1175,8 +1174,7 @@ pub(super) async fn ingest_secure_app_body<T: Transport>(
     if lxmf.needs_bundle {
         warn!(
             peer = %hex::encode(peer_dest),
-            "A5-HOLD: secure path handed over an unverifiable sender — A4 invariant broken, \
-                message NOT accepted"
+            "secure path handed over an unverifiable sender — message NOT accepted"
         );
         return true;
     }
@@ -1186,7 +1184,7 @@ pub(super) async fn ingest_secure_app_body<T: Transport>(
     if lxmf.not_stored {
         warn!(
             peer = %hex::encode(peer_dest),
-            "TASK-299: secure body not stored, not acknowledged"
+            "secure body not stored, not acknowledged"
         );
         return false;
     }

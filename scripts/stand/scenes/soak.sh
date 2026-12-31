@@ -111,7 +111,7 @@ scene_run() {
   for r in $ROLES; do
     f=$(dir_of $r)/parts.txt
     jcount soak-$r-crash $f 'E crash: uncaught|panicked' eq 0 --after-ms "$MARK[$r]"
-    jcount soak-$r-unreadable $f 'TASK-303|TASK-697' eq 0 --after-ms "$MARK[$r]"
+    jcount soak-$r-unreadable $f 'that do not decrypt were|a newer Min sealed were' eq 0 --after-ms "$MARK[$r]"
     adbs $r logcat -d -b crash > $(dir_of $r)/crash-buffer.txt
   done
 }

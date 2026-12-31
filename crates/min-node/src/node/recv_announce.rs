@@ -37,7 +37,7 @@ pub(super) async fn request_node_path_at_start<T: Transport>(
     state.propagation.node_path_requested = true;
     tracing::info!(
         node = %hex::encode(node_dest),
-        "PKT-F10d G1: start — path request to the propagation node"
+        "mailbox sync: start — path request to the propagation node"
     );
     broadcast_path_request(
         node_dest,
@@ -68,7 +68,7 @@ pub(super) async fn on_propagation_node_chosen<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     let node = env.config.propagation.node_dest();
-    tracing::info!(chosen = node.is_some(), "TASK-929: storage node changed");
+    tracing::info!(chosen = node.is_some(), "storage node changed");
     state.link_pq.settings.own_node = node;
     let running = state.client_legs.is_syncing() || !state.propagation.sync_links.is_empty();
     state
@@ -426,7 +426,7 @@ pub(super) async fn on_announce<T: Transport>(
                     info!(
                         dest = %hex::encode(outcome.destination_hash),
                         link_id = %hex::encode(prl.pending.expected_link_id),
-                        "SIM-FIND-9: announce from a peer — re-send in-flight LR"
+                        "announce from a peer — re-send in-flight LR"
                     );
                 }
             }
@@ -447,7 +447,7 @@ pub(super) async fn on_announce<T: Transport>(
                     bp.created_at = rl_now;
                     info!(
                         dest = %hex::encode(outcome.destination_hash),
-                        "A5: announce from a peer — re-send LR for the bundle pull"
+                        "announce from a peer — re-send LR for the bundle pull"
                     );
                 }
             }
@@ -652,7 +652,7 @@ pub(super) async fn on_announce<T: Transport>(
                     .unwrap_or(0),
                 clock.unix_ms_i64(),
             ) {
-                warn!(error = %e, "CHANNEL-S4: found channel not recorded");
+                warn!(error = %e, "found channel not recorded");
             }
             emit(
                 events_tx,

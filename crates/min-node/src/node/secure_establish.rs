@@ -49,7 +49,7 @@ pub(super) async fn initiate_bundle_pull<T: Transport>(
     if bundle_pulls.values().any(|p| p.peer == dest_hash) {
         info!(
             dest = %hex::encode(dest_hash),
-            "A3b: bundle pull already in progress, idempotent ignore"
+            "bundle pull already in progress, idempotent ignore"
         );
         return;
     }
@@ -59,7 +59,7 @@ pub(super) async fn initiate_bundle_pull<T: Transport>(
     if relay.is_owner_busy(&dest_hash, tokio::time::Instant::now()) {
         info!(
             dest = %hex::encode(dest_hash),
-            "TASK-170: the owner said busy, its bundle is not pulled yet"
+            "the owner said busy, its bundle is not pulled yet"
         );
         return;
     }
@@ -91,7 +91,7 @@ pub(super) async fn initiate_bundle_pull<T: Transport>(
         link_id = %hex::encode(link_id),
         ?want,
         ?intent,
-        "A3b: PQ-bundle pull → direct-Link initiated"
+        "PQ-bundle pull → direct-Link initiated"
     );
 }
 
@@ -323,7 +323,7 @@ pub(super) async fn begin_secure_establish<T: Transport>(
                 broadcast_path_request(addr, transport, seeker.asked).await;
                 info!(
                     dest = %hex::encode(dest_hash),
-                    "TASK-598: path request for the pair's rendezvous address"
+                    "path request for the pair's rendezvous address"
                 );
             }
             SecureEstablishStart::RendezvousPath
@@ -350,7 +350,7 @@ pub(super) async fn begin_secure_establish<T: Transport>(
         PqReadiness::NeedsBundle(core_pub) => {
             info!(
                 dest = %hex::encode(dest_hash),
-                "A4: peer identity not verified — PQ bundle first, handshake after"
+                "peer identity not verified — PQ bundle first, handshake after"
             );
             // The storage node is asked about it too once the owner is past
             // (`FIRST-SEND-NEVER-ASKS-STORAGE-NODE`).
@@ -437,7 +437,7 @@ pub(super) async fn resume_send_after_bundle<T: Transport>(
     }
     info!(
         dest = %hex::encode(peer),
-        "A4: identity verified by bundle — raising a secure session for the waiting send"
+        "identity verified by bundle — raising a secure session for the waiting send"
     );
     begin_secure_establish(
         peer,
@@ -485,14 +485,14 @@ pub(super) fn drain_inbound_spool_sync(
     let rows = match store.spool_list() {
         Ok(r) => r,
         Err(e) => {
-            warn!(error = %e, "FT-net4: spool_list on drain failed — skipped");
+            warn!(error = %e, "spool_list on drain failed — skipped");
             return events;
         }
     };
     if rows.is_empty() {
         return events;
     }
-    info!(count = rows.len(), "FT-net4: drain inbound spool on unlock");
+    info!(count = rows.len(), "drain inbound spool on unlock");
     for (id, sealed) in rows {
         let rec = match crate::spool::unseal(me, &sealed) {
             Ok(crate::spool::SpoolEntry::Lxmf(r)) => r,
@@ -517,9 +517,9 @@ pub(super) fn drain_inbound_spool_sync(
             }
             Err(e) => {
                 warn!(error = %e, spool_id = id,
-                    "FT-net4: spool unseal/decode failed — deleting poison row");
+                    "spool unseal/decode failed — deleting poison row");
                 if let Err(e2) = store.spool_delete(id) {
-                    warn!(error = %e2, spool_id = id, "FT-net4: spool_delete (poison) failed");
+                    warn!(error = %e2, spool_id = id, "spool_delete (poison) failed");
                 }
                 continue;
             }
@@ -569,7 +569,7 @@ pub(super) fn drain_inbound_spool_sync(
                 // insert→delete→emit (idempotency, see the doc above).
                 if let Err(e) = store.spool_delete(id) {
                     warn!(error = %e, spool_id = id,
-                        "FT-net4: spool_delete after insert failed (duplicate possible)");
+                        "spool_delete after insert failed (duplicate possible)");
                 }
                 // reply_quote round trip Vec<u8> → Option<String> for the UI event
                 // (persisted above via &[u8], lossless; invalid UTF-8 → None).
@@ -627,7 +627,7 @@ pub(super) fn drain_inbound_spool_sync(
             }
             Err(e) => {
                 warn!(error = %e, spool_id = id,
-                    "FT-net4: drain inbox_insert failed — keeping row for retry");
+                    "drain inbox_insert failed — keeping row for retry");
             }
         }
     }
@@ -648,7 +648,7 @@ pub(super) fn take_spooled_meta(
     let rows = match store.spool_list() {
         Ok(rows) => rows,
         Err(e) => {
-            warn!(error = %e, "TASK-498: spool_list for meta failed — skipped");
+            warn!(error = %e, "spool_list for meta failed — skipped");
             return Vec::new();
         }
     };
@@ -662,7 +662,7 @@ pub(super) fn take_spooled_meta(
             // kind, and only for a verified sender (the drain's rule).
             Ok(lxmf) => out.push((id, crate::events::LxmfOutcome::from_parsed(lxmf, true))),
             Err(e) => {
-                warn!(error = %e, spool_id = id, "TASK-498: spooled meta does not parse — dropped");
+                warn!(error = %e, spool_id = id, "spooled meta does not parse — dropped");
                 if let Err(e2) = store.spool_delete(id) {
                     warn!(error = %e2, spool_id = id, "spool_delete (meta poison) failed");
                 }
@@ -687,21 +687,21 @@ fn drain_card_adopt(
     match store.card_secret_adopt(&card.secret, &peer, card.received_at) {
         Ok(true) => {
             if !asked_before && matches!(store.is_contact_request(&peer), Ok(true)) {
-                info!(peer = %hex::encode(peer), "TASK-581: a stranger took an own card — a request");
+                info!(peer = %hex::encode(peer), "a stranger took an own card — a request");
                 events.push(NodeEvent::ContactRequest { peer });
             }
         }
         Ok(false) => warn!(
             peer = %hex::encode(peer),
-            "TASK-620: the card adopted while locked is no card's now"
+            "the card adopted while locked is no card's now"
         ),
         Err(e) => {
-            warn!(error = %e, spool_id = id, "TASK-620: the card adopted while locked not written — the row stays");
+            warn!(error = %e, spool_id = id, "the card adopted while locked not written — the row stays");
             return;
         }
     }
     if let Err(e) = store.spool_delete(id) {
-        warn!(error = %e, spool_id = id, "TASK-620: spool_delete (card) failed");
+        warn!(error = %e, spool_id = id, "spool_delete (card) failed");
     }
 }
 
@@ -750,14 +750,14 @@ pub(super) async fn handle_dek_unlock(
     // unlock is a cheap in-memory operation (restoring the DEK), safe on the
     // executor thread. The heavy drain goes to spawn_blocking below.
     store.unlock(*dek.expose());
-    info!("SEC-9: Store unlocked — at-rest operations resumed");
+    info!("Store unlocked — at-rest operations resumed");
     let me_drain = Arc::clone(&me);
     let (store, events, meta) = crate::blocking::join(crate::blocking::spawn(move || {
         let evs = drain_inbound_spool_sync(&store, &me_drain);
         // TASK-417: what a locked store could only tombstone is erased now,
         // after the spool: a spooled copy of an erased message stays out.
         if let Err(e) = store.erase_pending() {
-            warn!(error = %e, "TASK-417: erasing the pending tombstones failed");
+            warn!(error = %e, "erasing the pending tombstones failed");
         }
         let meta = take_spooled_meta(&store, &me_drain);
         (store, evs, meta)
@@ -772,7 +772,7 @@ pub(super) async fn handle_dek_unlock(
     for (id, lxmf) in meta {
         super::app_recv::emit_lxmf_or_apply_receipt(clock, events_tx, &store, &me, lxmf);
         if let Err(e) = store.spool_delete(id) {
-            warn!(error = %e, spool_id = id, "TASK-498: spool_delete (meta) failed");
+            warn!(error = %e, spool_id = id, "spool_delete (meta) failed");
         }
     }
     store

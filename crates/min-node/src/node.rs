@@ -905,7 +905,7 @@ pub async fn node_loop<T: Transport>(
         from_config = config.announce.capacity_bps,
         effective = announce_capacity,
         cap_percent = config.announce.rate_cap_percent,
-        "ANNOUNCE-CAP-BANDWIDTH: bandwidth for the announce budget"
+        "bandwidth for the announce budget"
     );
     let announce_limiter = AnnounceRateLimiter::new(
         announce_capacity,

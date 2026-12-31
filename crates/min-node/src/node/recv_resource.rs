@@ -443,7 +443,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                     info!(
                         peer = %hex::encode(peer),
                         link_id = %hex::encode(link_id),
-                        "A3b: PQ-bundle verified against the address → peer is PQ-bound"
+                        "PQ-bundle verified against the address → peer is PQ-bound"
                     );
                     emit(
                         events_tx,
@@ -667,8 +667,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                                     tracing::warn!(
                                         dest_hash = %hex::encode(peer),
                                         error = %e,
-                                        "A5-HOLD: held mirror not removed — restart will revive \
-                                            the queue"
+                                        "held mirror not removed — restart will revive the queue"
                                     );
                                 }
                                 let n = queued.len();
@@ -699,7 +698,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                                 info!(
                                     peer = %hex::encode(peer),
                                     count = n,
-                                    "A5: held sends released after binding"
+                                    "held sends released after binding"
                                 );
                             }
                             None => {
@@ -731,9 +730,8 @@ pub(super) async fn on_resource_data<T: Transport>(
                                 warn!(
                                     peer = %hex::encode(peer),
                                     count = n,
-                                    "A5: binding passed, but the bound identity was not \
-                                        assembled — release deferred to the engine (queue \
-                                        intact)"
+                                    "binding passed, but the bound identity was not assembled — \
+                                     release deferred to the engine (queue intact)"
                                 );
                             }
                         }
@@ -768,7 +766,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                     warn!(
                         peer = %hex::encode(peer),
                         error = %e,
-                        "A3b: PQ-bundle rejected"
+                        "PQ-bundle rejected"
                     );
                     super::bundle_relay::note_bind_refused(events_tx, &e);
                     // ANNOUNCE-A6 S5
@@ -801,14 +799,14 @@ pub(super) async fn on_resource_data<T: Transport>(
                                 state.paths.path_table.remove(&peer);
                                 warn!(
                                     peer = %hex::encode(peer),
-                                    "A6: unverified record refuted by the bundle — forgotten, \
-                                        slot opened for the next card"
+                                    "unverified record refuted by the bundle — forgotten, slot \
+                                     opened for the next card"
                                 );
                             }
                             Ok(false) => {}
                             Err(err) => warn!(error = %err,
-                                                                "A6: failed to forget the \
-                                                                    refuted record"),
+                                                                "failed to forget the refuted \
+                                                                 record"),
                         }
                     }
                     emit(
@@ -868,7 +866,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                 );
                 tracing::info!(
                     outcome = ?ingest,
-                    "P2-A: propagation envelope via Resource ingested (opaque)"
+                    "propagation envelope via Resource ingested (opaque)"
                 );
                 if let Some(sink) = events_tx.as_ref() {
                     sink.note_propagation_ingest(ingest);
@@ -993,7 +991,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                     warn!(
                         error = %e,
                         link_id = %hex::encode(link_id),
-                        "TASK-314: secure-resource state not saved, proof withheld"
+                        "secure-resource state not saved, proof withheld"
                     );
                 }
                 Err(e) => {
@@ -1006,7 +1004,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                     warn!(
                         error = %e,
                         link_id = %hex::encode(link_id),
-                        "PKT-F12-mtu-policy: secure-resource decrypt failed"
+                        "secure-resource decrypt failed"
                     );
                 }
             }
@@ -1094,8 +1092,8 @@ pub(super) async fn on_resource_data<T: Transport>(
                 tracing::warn!(
                     link = %hex::encode(link_id),
                     misses,
-                    "RATCHET-RESOURCE-RX: identity binding asked for an address outside the \
-                        snapshot — the snapshot send is stale"
+                    "identity binding asked for an address outside the snapshot — the snapshot \
+                     send is stale"
                 );
             }
             // ANNOUNCE-A4: the same gate as the single-packet path — see
@@ -1116,15 +1114,14 @@ pub(super) async fn on_resource_data<T: Transport>(
                         } else {
                             warn!(
                                 link_id = %hex::encode(link_id),
-                                "RATCHET-RESOURCE-RX: link disappeared between receive and \
-                                    reply, actions dropped"
+                                "link disappeared between receive and reply, actions dropped"
                             );
                         }
                     }
                     Err(e) => warn!(
                         error = %e,
                         link_id = %hex::encode(link_id),
-                        "RATCHET-RESOURCE-RX: on_resource_handshake_message failed"
+                        "on_resource_handshake_message failed"
                     ),
                 }
             }
@@ -1172,14 +1169,14 @@ pub(super) async fn on_resource_data<T: Transport>(
                         tracing::info!(
                             body_len = opened.body.len(),
                             epoch = opened.epoch,
-                            "P3-D: PQ offline envelope opened → LXMF"
+                            "PQ offline envelope opened → LXMF"
                         );
                         // TASK-170 §3.2 step 2: a pair body carries the
                         // message after its header.
                         match crate::pair::intake::split_opened(opened) {
                             Ok((wire, pair)) => (Some(wire), pair),
                             Err(e) => {
-                                warn!(error = %e, "P3-D: opened body unrecognised, drop");
+                                warn!(error = %e, "opened body unrecognised, drop");
                                 (None, None)
                             }
                         }
@@ -1190,12 +1187,12 @@ pub(super) async fn on_resource_data<T: Transport>(
                         // TASK-618: kept the first time; the node is told
                         // again, its first telling may have been lost.
                         mailbox_done = boxed;
-                        warn!("TASK-292: offline envelope opened before, drop");
+                        warn!("offline envelope opened before, drop");
                         (None, None)
                     }
                     EnvelopeOpen::Failed(e) => {
                         warn!(error = %e,
-                                                        "P3-D: open_offline_envelope failed, drop");
+                                                        "open_offline_envelope failed, drop");
                         (None, None)
                     }
                 }
@@ -1209,7 +1206,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                 // lock, and a forged signature would pass as the contact.
                 warn!(
                     link_id = %hex::encode(link_id),
-                    "TASK-281: plain LXMF Resource on a Link that is not upgraded, drop"
+                    "plain LXMF Resource on a Link that is not upgraded, drop"
                 );
                 if let Some(sink) = events_tx.as_ref() {
                     sink.note_link_pq(crate::link::pq::LinkPqCounter::ClassicLxmfDrop);
@@ -1242,7 +1239,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                     proof_withheld = true;
                     warn!(
                         link_id = %hex::encode(link_id),
-                        "TASK-898: secure body without its session, proof withheld"
+                        "secure body without its session, proof withheld"
                     );
                 }
                 // TASK-282: nothing kept it — no proof, and nothing shown;
@@ -1341,7 +1338,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                             warn!(
                                 source = %hex::encode(lxmf.source_hash),
                                 ?held,
-                                "A5-HOLD: Resource-over-Link NOT held — message LOST"
+                                "Resource-over-Link NOT held — message LOST"
                             );
                         }
                         // TASK-170 (e): the sender's bundle is pulled
@@ -1597,11 +1594,11 @@ pub(super) async fn on_resource_data<T: Transport>(
                 tid = %hex::encode(&tid),
                 removed,
                 link_id = %hex::encode(link_id),
-                "P2-A.2: delivery proven → propagation entry deleted"
+                "delivery proven → propagation entry deleted"
             ),
             Err(e) => warn!(error = %e,
                                                 tid = %hex::encode(&tid),
-                                                "P2-A.2: propagation_delete after proof failed"),
+                                                "propagation_delete after proof failed"),
         }
         // `PROP-PEER-SYNC-DRIVER` (F4): the row has left the queue for good,
         // so the memory of which peer handed it over goes with it. The origin

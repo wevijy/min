@@ -59,7 +59,7 @@ pub(super) fn readers_arrived(
         .insert(node, sketch);
     let week = crate::channel::readers::week_of(now_s);
     let event = readers_counted(channel, week, &state.channels);
-    info!(channel = %hex::encode(channel), ?event, "CHANNEL-S8: readers counted");
+    info!(channel = %hex::encode(channel), ?event, "channel: readers counted");
     emit(events_tx, event);
 }
 
@@ -84,7 +84,7 @@ pub(super) async fn join_upload<T: Transport>(
     info!(
         channel = %hex::encode(channel),
         members = membership.member_count(),
-        "CHANNEL-S5: join answered"
+        "channel: join answered"
     );
     store_state(&channel, state);
     send_resource(link_id, &answer, transport, state).await;
@@ -119,7 +119,7 @@ pub(super) fn grant_arrived(
             reason: e.to_string(),
         },
     };
-    info!(channel = %hex::encode(channel), ?event, "CHANNEL-S5: join outcome");
+    info!(channel = %hex::encode(channel), ?event, "channel: join outcome");
     let granted = matches!(event, NodeEvent::ChannelJoined { .. });
     if granted || !refreshing {
         emit(events_tx, event);
@@ -150,7 +150,7 @@ pub(super) async fn archive_upload<T: Transport>(
         config.channels.card_stamp_cost,
         &mut propagation_gate.stamp_work(),
     );
-    info!(link_id = %hex::encode(link_id), ?verdict, "CHANNEL-S3: archive upload");
+    info!(link_id = %hex::encode(link_id), ?verdict, "channel: archive upload");
     send_resource(
         link_id,
         &crate::channel::archive::encode_verdict(verdict),
@@ -182,7 +182,7 @@ pub(super) fn verdict_arrived(
             reason: "not a verdict".into(),
         },
     };
-    info!(channel = %hex::encode(channel), ?event, "CHANNEL-S3: archive verdict");
+    info!(channel = %hex::encode(channel), ?event, "channel: archive verdict");
     emit(events_tx, event);
 }
 
@@ -197,7 +197,7 @@ fn record_found(
 ) -> bool {
     let channel = card.destination().hash;
     if !crate::channel::card::card_stamp_valid(&channel, &card.stamp, stamp_cost) {
-        info!(channel = %hex::encode(channel), "CHANNEL-S7: card stamp short of the cost — not found");
+        info!(channel = %hex::encode(channel), "channel: card stamp short of the cost — not found");
         return false;
     }
     let card_hash = crate::channel::card::card_hash(raw);
@@ -216,7 +216,7 @@ fn record_found(
         issued_at: card.issued_at,
     };
     if let Err(e) = state.store.channel_discovered_card(&entry, now_ms) {
-        warn!(channel = %hex::encode(channel), error = %e, "CHANNEL-S4: found card not recorded");
+        warn!(channel = %hex::encode(channel), error = %e, "channel: found card not recorded");
     }
     true
 }
@@ -255,7 +255,7 @@ pub(super) fn catalog_arrived(
         node = %hex::encode(node),
         accepted = channels.len(),
         rejected,
-        "CHANNEL-S4: catalog fetched"
+        "channel: catalog fetched"
     );
     emit(
         events_tx,
@@ -281,7 +281,7 @@ pub(super) fn card_arrived(
             info!(
                 channel = %hex::encode(channel),
                 name = %card.name,
-                "CHANNEL-S1: card verified"
+                "channel: card verified"
             );
             // Asked for by address, so delivered even without the stamp;
             // only the found list is guarded.
@@ -295,7 +295,7 @@ pub(super) fn card_arrived(
             );
         }
         Err(e) => {
-            warn!(channel = %hex::encode(channel), error = %e, "CHANNEL-S1: card refused");
+            warn!(channel = %hex::encode(channel), error = %e, "channel: card refused");
             emit(
                 events_tx,
                 NodeEvent::ChannelCardFailed {
@@ -359,7 +359,7 @@ pub(super) fn emit_posts(
     events_tx: &Option<EventSink>,
 ) {
     let Some(bundle) = bundle else {
-        warn!(channel = %hex::encode(channel), "CHANNEL-S2: not a post bundle");
+        warn!(channel = %hex::encode(channel), "channel: not a post bundle");
         emit(
             events_tx,
             NodeEvent::ChannelPullFailed {
@@ -374,7 +374,7 @@ pub(super) fn emit_posts(
         accepted = bundle.posts.len(),
         rejected = bundle.rejected.len(),
         more = bundle.more,
-        "CHANNEL-S2: posts pulled"
+        "channel: posts pulled"
     );
     emit(
         events_tx,

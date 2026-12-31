@@ -182,7 +182,7 @@ fn write_entry(
     if source.metadata().map_err(io)?.len() != file.sealed_len {
         warn!(
             file_id = %hex::encode(file.file_id),
-            "TASK-338: sealed file not at its length, left out of the backup"
+            "sealed file not at its length, left out of the backup"
         );
         return Ok(false);
     }
@@ -330,7 +330,7 @@ fn restore_files(
         if held.get(&file_id) != Some(&len) {
             warn!(
                 file_id = %hex::encode(file_id),
-                "TASK-338: backup file the database does not hold at this length, skipped"
+                "backup file the database does not hold at this length, skipped"
             );
             if skip(source, len).is_err() {
                 break cut_short(files);
@@ -345,10 +345,7 @@ fn restore_files(
 }
 
 fn cut_short(files: u64) -> Result<u64, FfiError> {
-    warn!(
-        files,
-        "TASK-338: backup stream cut short; the rest are dropped"
-    );
+    warn!(files, "backup stream cut short; the rest are dropped");
     Ok(files)
 }
 

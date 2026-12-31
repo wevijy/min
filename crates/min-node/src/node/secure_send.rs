@@ -95,7 +95,7 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
         if probe.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
             warn!(
                 len = probe.len(),
-                "PKT-F12-mtu-policy: 1-1 attachment larger than Resource MAX_EFFICIENT_SIZE"
+                "1-1 attachment larger than Resource MAX_EFFICIENT_SIZE"
             );
             emit(
                 events_tx,
@@ -140,7 +140,7 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
     }) {
         Ok(id) => id,
         Err(e) => {
-            warn!(error = %e, send_id = %send_id, "P1b: secure outbox_insert failed");
+            warn!(error = %e, send_id = %send_id, "secure outbox_insert failed");
             emit(
                 events_tx,
                 NodeEvent::SendReceipt {
@@ -171,7 +171,7 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
     if let Err(e) =
         store.outbox_promote_to_in_flight_until(outbox_id, delivery.ack_deadline_at(now_ms))
     {
-        warn!(error = %e, outbox_id, "P1b: promote_to_in_flight failed");
+        warn!(error = %e, outbox_id, "secure send: promote_to_in_flight failed");
     }
 
     // 1b. `BUNDLE-B-LAZY-PULL`: sending is precisely the deliberate action after which
@@ -260,7 +260,7 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
         );
         let msg_hash = min_identity::truncated_hash(&queued_wire);
         if let Err(e) = store.outbox_set_msg_hash(outbox_id, &msg_hash) {
-            warn!(error = %e, outbox_id, "PKT-F9: msg_hash not recorded when queued");
+            warn!(error = %e, outbox_id, "msg_hash not recorded when queued");
         }
     }
     let evicted = enforce_secure_send_caps(pending_secure_send, recipient_hash);
@@ -330,7 +330,7 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
             pending_secure_establish.insert(recipient_hash, tokio::time::Instant::now());
             info!(
                 dest = %hex::encode(recipient_hash),
-                "P1b: secure 1-1 send, path MISS — PathRequest broadcast, waiting for resolve"
+                "secure 1-1 send, path MISS — PathRequest broadcast, waiting for resolve"
             );
         } else if started == SecureEstablishStart::RendezvousPath {
             pending_secure_establish.insert(recipient_hash, tokio::time::Instant::now());
@@ -500,7 +500,7 @@ pub(super) async fn transmit_secure_lxmf<T: Transport>(
     if via_resource && lxmf_wire.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
         warn!(
             len = lxmf_wire.len(),
-            has_attach, "PKT-F12-mtu-policy: body larger than Resource MAX_EFFICIENT_SIZE"
+            has_attach, "body larger than Resource MAX_EFFICIENT_SIZE"
         );
         emit(
             events_tx,
@@ -524,7 +524,7 @@ pub(super) async fn transmit_secure_lxmf<T: Transport>(
     // queue to a returning addressee did not revive at all.
     if let Some(id) = outbox_id {
         if let Err(e) = store.outbox_set_msg_hash(id, &msg_hash) {
-            warn!(error = %e, outbox_id = id, "MSGR-DELIVERY: msg_hash not recorded");
+            warn!(error = %e, outbox_id = id, "delivery: msg_hash not recorded");
         }
     }
     // MSGR-DELIVERY (SIM-FIND-8): the Link to the addressee is dead (he has left the
@@ -610,7 +610,7 @@ pub(super) async fn transmit_secure_lxmf<T: Transport>(
     // recipient derives the same hash from the decrypted body and returns it in the ACK.
     if let Some((id, delivery)) = outbox {
         if let Err(e) = store.outbox_set_retry_frame(id, &plain, wrapper_flags, &msg_hash) {
-            warn!(error = %e, outbox_id = id, "MSGR-DELIVERY: retry frame not saved — retry will require re-encrypt");
+            warn!(error = %e, outbox_id = id, "retry frame not saved — retry will require re-encrypt");
         }
         // The move to in_flight is needed for rows from the `pending_secure_send` queue
         // (they have stayed pending since they were enqueued); for freshly promoted ones it
@@ -657,10 +657,10 @@ pub(super) async fn transmit_secure_lxmf<T: Transport>(
             // session: the delivery tick would send it a second time.
             Ok(false) => {
                 if let Err(e) = store.outbox_restart_ack_window(id, deadline) {
-                    warn!(error = %e, outbox_id = id, "MSGR-DELIVERY: ACK window not restarted");
+                    warn!(error = %e, outbox_id = id, "ACK window not restarted");
                 }
             }
-            Err(e) => warn!(error = %e, outbox_id = id, "MSGR-DELIVERY: promote failed"),
+            Err(e) => warn!(error = %e, outbox_id = id, "delivery: promote failed"),
         }
     }
     // The Link is dead (teardown / the addressee has left). For a queue row this is NOT
@@ -744,9 +744,9 @@ pub(super) async fn transmit_secure_lxmf<T: Transport>(
                     break;
                 }
                 Err(e) if attempt < 2 => {
-                    warn!(error = %e, attempt, "PKT-F12-mtu-policy: start_send collision, retry")
+                    warn!(error = %e, attempt, "secure body: start_send collision, retry")
                 }
-                Err(e) => warn!(error = %e, "PKT-F12-mtu-policy: start_send failed"),
+                Err(e) => warn!(error = %e, "secure body: start_send failed"),
             }
         }
         if queued {
@@ -789,7 +789,7 @@ pub(super) async fn transmit_secure_lxmf<T: Transport>(
             link_id = %hex::encode(link_id),
             body = lxmf_len,
             ct = plain.len(),
-            "PKT-F12-mtu-policy: long body → Resource over secure Link"
+            "long body → Resource over secure Link"
         );
         emit(
             events_tx,

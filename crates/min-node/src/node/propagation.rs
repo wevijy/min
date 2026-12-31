@@ -457,7 +457,7 @@ pub(super) async fn upload_offline_wire<T: Transport>(
         Ok(e) => e,
         Err(e) => {
             warn!(send_id = %item.send_id, error = %e,
-                "P3-C.2: seal_offline_envelope failed — honest Failed");
+                "seal_offline_envelope failed — nothing uploaded");
             return false;
         }
     };
@@ -497,7 +497,7 @@ pub(super) async fn upload_offline_wire<T: Transport>(
             send_id = %item.send_id,
             announced = cost,
             max = crate::config::MAX_ACCEPTED_STAMP_COST,
-            "PKT-F10d G6: node asks a price above the ceiling — upload not made"
+            "node asks a price above the ceiling — upload not made"
         );
         return false;
     }
@@ -505,7 +505,7 @@ pub(super) async fn upload_offline_wire<T: Transport>(
         info!(
             announced = cost,
             configured = propagation_cfg.stamp_cost,
-            "PKT-F10d G6: paying the price the node announced, not our own"
+            "paying the price the node announced, not our own"
         );
     }
     // TASK-279: the PoW takes seconds, and it is worked off the loop; the stamp arm of
@@ -557,7 +557,7 @@ pub(super) async fn upload_envelope<T: Transport>(
     } = upload;
     if envelope.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
         warn!(send_id = %send_id, len = envelope.len(),
-            "P3-C.2: PQ envelope exceeds Resource MAX_EFFICIENT_SIZE — honest Failed");
+            "PQ envelope exceeds Resource MAX_EFFICIENT_SIZE — nothing uploaded");
         return false;
     }
 
@@ -576,13 +576,13 @@ pub(super) async fn upload_envelope<T: Transport>(
         min_store::outbox::PayloadKind::PropagationEnvelope,
     ) {
         warn!(error = %e, outbox_id,
-            "P3-C.2: outbox_update_payload failed");
+            "outbox_update_payload failed");
     }
     if owed {
         // No outbox row to move.
     } else if let Err(e) = store.outbox_promote_to_in_flight(outbox_id) {
         warn!(error = %e, outbox_id,
-            "P3-C.2: outbox_promote_to_in_flight failed");
+            "outbox_promote_to_in_flight failed");
     }
 
     // `LINK-PQ-ALL-LEGS` (2026-09-19):
@@ -633,7 +633,7 @@ pub(super) async fn upload_envelope<T: Transport>(
                 dest = %hex::encode(recipient),
                 node = %hex::encode(node_dest),
                 link_id = %hex::encode(link_id),
-                "P3-C.2: secure timeout → PQ offline envelope → propagation upload (PQ Link)"
+                "secure timeout → PQ offline envelope → propagation upload (PQ Link)"
             );
             if !owed {
                 emit(
@@ -653,7 +653,7 @@ pub(super) async fn upload_envelope<T: Transport>(
                 %send_id,
                 node = %hex::encode(node_dest),
                 ?reason,
-                "P3-C.2: PQ channel to the node not raised — envelope not sent"
+                "PQ channel to the node not raised — envelope not sent"
             );
             false
         }
@@ -776,7 +776,7 @@ pub(super) async fn deliver_propagation_queue<T: Transport>(
         warn!(
             dest = %hex::encode(dest_hash),
             unreadable,
-            "TASK-303: stored envelopes that do not decrypt were skipped"
+            "stored envelopes that do not decrypt were skipped"
         );
     }
     let queued = match listed {
@@ -876,7 +876,7 @@ pub(super) async fn deliver_propagation_queue<T: Transport>(
             dest = %hex::encode(dest_hash),
             tid = %hex::encode(&entry.transient_id),
             link_id = %hex::encode(link_id),
-            "P2-A.2: propagation delivery → PQ Link initiated (Resource on Upgraded, delete-on-proof)"
+            "propagation delivery → PQ Link initiated (Resource on Upgraded, delete-on-proof)"
         );
     }
     if deferred > 0 {
@@ -887,8 +887,7 @@ pub(super) async fn deliver_propagation_queue<T: Transport>(
             dest = %hex::encode(dest_hash),
             deferred,
             cap,
-            "PROP-DELIVERY-FANOUT-UNCAPPED: queue deeper than the ceiling — remainder waits for \
-                a slot"
+            "propagation queue deeper than the ceiling — remainder waits for a slot"
         );
     }
     deferred > 0
@@ -1022,7 +1021,7 @@ pub(super) async fn begin_propagation_sync<T: Transport>(
     if sync_held(&node_dest, state) {
         info!(
             node = %hex::encode(node_dest),
-            "TASK-824: sync not started — the node's refusal still holds"
+            "sync not started — the node's refusal still holds"
         );
         return;
     }
@@ -1072,7 +1071,7 @@ pub(super) async fn begin_propagation_sync<T: Transport>(
             info!(
                 node = %hex::encode(node_dest),
                 link_id = %hex::encode(link_id),
-                "PKT-F10d G1: sync Link to the propagation node initiated (PQ, fail-closed)"
+                "sync Link to the propagation node initiated (PQ, fail-closed)"
             );
             emit(
                 events_tx,
@@ -1147,7 +1146,7 @@ fn note_comeback(
             if let Some(mark) = node_mark(&state.paths.path_table, node) {
                 info!(
                     node = %hex::encode(node),
-                    "TASK-824: the node refused this client for good — no sync until it changes"
+                    "the node refused this client for good — no sync until it changes"
                 );
                 state.propagation.sync_debt.refused_for_good(mark);
             }
@@ -1156,7 +1155,7 @@ fn note_comeback(
             info!(
                 node = %hex::encode(node),
                 secs,
-                "TASK-824: the node is busy — no sync before its time"
+                "the node is busy — no sync before its time"
             );
             state.propagation.sync_debt.refused_until(
                 tokio::time::Instant::now(),
@@ -1330,7 +1329,7 @@ pub(super) async fn serve_sync_request<T: Transport>(
         Ok(p) => p,
         Err(e) => {
             warn!(link_id = %hex::encode(link_id), error = %e,
-                "PKT-F10d G1: /get payload not parsed");
+                "/get payload not parsed");
             throttle.record_reject(vi, now);
             let op = SyncRequest::peek_op(&payload).unwrap_or(SyncOp::List);
             transport
@@ -1377,7 +1376,7 @@ pub(super) async fn serve_sync_request<T: Transport>(
             link_id = %hex::encode(link_id),
             dest = %hex::encode(parsed.dest_hash),
             status = ?auth,
-            "PKT-F10d G1: /get rejected — address ownership not proven"
+            "/get rejected — address ownership not proven"
         );
         throttle.record_reject(vi, now);
         // TASK-824: "not served here" does not change by asking again; the
@@ -1405,14 +1404,14 @@ pub(super) async fn serve_sync_request<T: Transport>(
                         }
                     }
                     Ok(None) => {}
-                    Err(e) => warn!(error = %e, "TASK-618: mailbox erase failed"),
+                    Err(e) => warn!(error = %e, "mailbox erase failed"),
                 }
             }
             info!(
                 link_id = %hex::encode(link_id),
                 keys = parsed.delete_keys.len(),
                 erased,
-                "TASK-618: mailbox envelopes erased for their recipient"
+                "mailbox envelopes erased for their recipient"
             );
             transport
                 .broadcast(respond(SyncResponse::accepted_for(parsed.op, erased)).to_bytes())
@@ -1439,7 +1438,7 @@ pub(super) async fn serve_sync_request<T: Transport>(
                         .collect(),
                 }),
                 Err(e) => {
-                    warn!(error = %e, "TASK-594: mailbox page unreadable");
+                    warn!(error = %e, "mailbox page unreadable");
                     SyncResponse::error(SyncOp::New, SyncStatus::InvalidData)
                 }
             };
@@ -1470,7 +1469,7 @@ pub(super) async fn serve_sync_request<T: Transport>(
             let index = match index {
                 Ok(i) => i,
                 Err(e) => {
-                    warn!(error = %e, "PKT-F10d G1: propagation_index_for_dest failed");
+                    warn!(error = %e, "propagation_index_for_dest failed");
                     transport
                         .broadcast(
                             respond(SyncResponse::error(parsed.op, SyncStatus::InvalidData))
@@ -1486,8 +1485,7 @@ pub(super) async fn serve_sync_request<T: Transport>(
                 // (`PROP-SYNC-LEGACY-TID`).
                 warn!(
                     skipped = index.skipped_foreign_width,
-                    "PKT-F10d G1: queue rows with a foreign transient_id width — sync does not \
-                        address them"
+                    "queue rows with a foreign transient_id width — sync does not address them"
                 );
             }
             let entries: Vec<SyncEntry> = index
@@ -1507,7 +1505,7 @@ pub(super) async fn serve_sync_request<T: Transport>(
                 dest = %hex::encode(parsed.dest_hash),
                 n = entries.len(),
                 in_flight = in_flight.len(),
-                "PKT-F10d G1: /get list handed to the client"
+                "/get list handed to the client"
             );
             transport
                 .broadcast(respond(SyncResponse::list_for(parsed.op, entries)).to_bytes())
@@ -1553,7 +1551,7 @@ pub(super) async fn serve_sync_request<T: Transport>(
                         tid = %hex::encode(tid),
                         "PKT-F10d G1: requested envelope absent (or foreign)"
                     ),
-                    Err(e) => warn!(error = %e, "PKT-F10d G1: propagation_get_for_dest failed"),
+                    Err(e) => warn!(error = %e, "propagation_get_for_dest failed"),
                 }
             }
             // The response goes out BEFORE the bodies: the client needs to know how long to wait,
@@ -1576,8 +1574,7 @@ pub(super) async fn serve_sync_request<T: Transport>(
                         info!(
                             link_id = %hex::encode(link_id),
                             tid = %hex::encode(&tid),
-                            "PKT-F10d G1: envelope handed over on client request (Resource, \
-                                delete-on-proof)"
+                            "envelope handed over on client request (Resource, delete-on-proof)"
                         );
                     }
                     // RES-OUTGOING-NOT-SERIALIZED measurement: the Link is busy, the envelope
@@ -1587,7 +1584,7 @@ pub(super) async fn serve_sync_request<T: Transport>(
                         "PKT-F10d G1: start_send_delivery deferred (serialize_outgoing, Link busy)"
                     ),
                     Err(e) => warn!(error = %e, tid = %hex::encode(&tid),
-                        "PKT-F10d G1: start_send_delivery on the sync Link did not assemble"),
+                        "start_send_delivery on the sync Link did not assemble"),
                 }
             }
         }
@@ -1625,7 +1622,7 @@ pub(super) async fn send_mailbox_done<T: Transport>(
     transport.broadcast(pkt.to_bytes()).await;
     info!(
         link_id = %hex::encode(link_id),
-        "TASK-618: mailbox envelope kept, its delete key told to the node"
+        "mailbox envelope kept, its delete key told to the node"
     );
 }
 
@@ -1706,7 +1703,7 @@ pub(super) async fn next_sync_stage<T: Transport>(
             .store
             .mailbox_cursor_set(&walk.node, &walk.epoch, through)
         {
-            warn!(error = %e, "TASK-594: mailbox cursor not saved");
+            warn!(error = %e, "mailbox cursor not saved");
         }
     }
     if walk.more {
@@ -1797,7 +1794,7 @@ pub(super) async fn advance_sync_response<T: Transport>(
                 if send_sync_request(link_id, &req, transport, clock, state).await {
                     info!(
                         link_id = %hex::encode(link_id),
-                        "SYNC-IDENTIFY-RETRY: LINKIDENTIFY lost, re-sent, sync retried"
+                        "LINKIDENTIFY lost, re-sent, sync retried"
                     );
                     return;
                 }
@@ -1815,7 +1812,7 @@ pub(super) async fn advance_sync_response<T: Transport>(
         warn!(
             link_id = %hex::encode(link_id),
             status = ?parsed.status,
-            "PKT-F10d G1: node refused the sync"
+            "node refused the sync"
         );
         state.propagation.sync_links.remove(&link_id);
         note_comeback(&node, parsed.comeback, state);
@@ -1950,7 +1947,7 @@ pub(super) async fn advance_sync_response<T: Transport>(
             }
             info!(
                 available,
-                wanted, page_was_full, "PKT-F10d G1: list received → bodies requested"
+                wanted, page_was_full, "mailbox sync: list received → bodies requested"
             );
             emit(
                 events_tx,
@@ -1962,7 +1959,7 @@ pub(super) async fn advance_sync_response<T: Transport>(
         SyncOp::Want | SyncOp::MailboxWant => {
             info!(
                 accepted = parsed.accepted,
-                "PKT-F10d G1: node accepted the body request — waiting for Resource"
+                "node accepted the body request — waiting for Resource"
             );
             // `PKT-F10d-G1-SYNC-CAP`: the bodies are already travelling as Resources and will
             // become
@@ -1995,8 +1992,8 @@ pub(super) async fn advance_sync_response<T: Transport>(
                 warn!(
                     rounds,
                     cap = MAX_SYNC_ROUNDS,
-                    "PKT-F10d G1: page ceiling of one sync — the remainder will be taken by the \
-                        continuation"
+                    "mailbox sync: page ceiling of one sync — the remainder will be taken by the \
+                     continuation"
                 );
                 state.propagation.sync_links.remove(&link_id);
                 state
@@ -2024,7 +2021,7 @@ pub(super) async fn advance_sync_response<T: Transport>(
                 );
                 return;
             }
-            info!(rounds, "PKT-F10d G1: page was full → next one requested");
+            info!(rounds, "mailbox sync: page was full → next one requested");
             emit(
                 events_tx,
                 NodeEvent::PropagationSyncState {

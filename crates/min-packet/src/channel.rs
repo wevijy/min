@@ -144,7 +144,7 @@ impl Envelope {
     pub fn to_bytes(&self) -> Vec<u8> {
         debug_assert!(
             self.data.len() <= u16::MAX as usize,
-            "Envelope.data > 0xFFFF — Channel.mdu invariant (S2) broken"
+            "Envelope.data > 0xFFFF — Channel.mdu invariant broken"
         );
         let mut out = Vec::with_capacity(ENVELOPE_HEADER_LEN + self.data.len());
         out.extend_from_slice(&self.msgtype.to_be_bytes());

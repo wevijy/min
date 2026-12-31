@@ -828,9 +828,8 @@ impl NodeApi {
         // (a panic instead would give an `InternalException` without a named cause).
         let dek = dek
             .map(|d| {
-                <[u8; 32]>::try_from(d.as_slice()).map_err(|_| {
-                    FfiError::InvalidArgument("SEC-1 DEK must be exactly 32 bytes (AES-256)".into())
-                })
+                <[u8; 32]>::try_from(d.as_slice())
+                    .map_err(|_| FfiError::InvalidArgument("DEK must be exactly 32 bytes".into()))
             })
             .transpose()?;
         // Worker cap of 2 — a mobile device does not need excess parallelism

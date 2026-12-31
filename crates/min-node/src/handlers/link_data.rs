@@ -106,7 +106,7 @@ pub fn ingest_link_lxmf_proved(
         warn!(
             source = %hex::encode(lxmf.source_hash),
             known = source_pub.is_some(),
-            "A5: Resource-over-Link from an unverifiable sender — held until binding"
+            "Resource-over-Link from an unverifiable sender — held until binding"
         );
         let mut out = LxmfOutcome::from_parsed(lxmf, false);
         out.needs_bundle = true;
@@ -714,7 +714,7 @@ fn on_pq_bundle_context(
             Err(e) => warn!(
                 link_id = %hex::encode(link_id),
                 error = %e,
-                "TASK-170: bundle busy answer malformed, drop"
+                "bundle busy answer malformed, drop"
             ),
         }
     } else {
@@ -732,7 +732,7 @@ fn on_pq_bundle_context(
                 warn!(
                     link_id = %hex::encode(link_id),
                     error = %e,
-                    "A3b: PQ-bundle request malformed, drop"
+                    "PQ-bundle request malformed, drop"
                 );
             }
         }

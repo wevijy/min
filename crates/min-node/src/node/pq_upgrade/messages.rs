@@ -100,7 +100,7 @@ pub(super) async fn on_m1<T: Transport>(
         | None => None,
     };
     let Some(my_dest) = my_dest else {
-        error!("LINK-PQ-UPGRADE: an admitted upgrade without the destination the LR named");
+        error!("link upgrade: admitted without the destination the link request named");
         fail(link_id, LinkPqFailure::Codec, transport, events_tx, state).await;
         return;
     };
@@ -134,7 +134,7 @@ pub(super) async fn on_m1<T: Transport>(
             fail(link_id, LinkPqFailure::of(&e), transport, events_tx, state).await;
         }
         Err(e) => {
-            error!(error = %e, "LINK-PQ-UPGRADE: M2 task failed");
+            error!(error = %e, "link upgrade: M2 task failed");
             fail(link_id, LinkPqFailure::Codec, transport, events_tx, state).await;
         }
     }
@@ -189,7 +189,7 @@ pub(super) async fn on_m2<T: Transport>(
                     &state.store,
                     clock.unix_ms_i64(),
                 ) {
-                    warn!(error = %e, "LINK-PQ-UPGRADE: R's identity from M2 not kept");
+                    warn!(error = %e, "link upgrade: the responder's identity not kept");
                 }
             }
             if let Some(rctx) = state.resources.resource_links.get_mut(&link_id) {
@@ -224,7 +224,7 @@ pub(super) async fn on_m2<T: Transport>(
             .await;
         }
         Err(e) => {
-            error!(error = %e, "LINK-PQ-UPGRADE: M3 task failed");
+            error!(error = %e, "link upgrade: M3 task failed");
             finish_failure(
                 link_id,
                 dest,
@@ -244,7 +244,7 @@ pub(super) async fn on_m2<T: Transport>(
 /// identity stays.
 fn forget_unverified_card(dest: [u8; ADDRESS_LEN], state: &mut NodeLoopState) {
     if let Err(e) = state.store.known_dest_forget_unverified(dest) {
-        warn!(error = %e, "LINK-PQ-UPGRADE: unverified card not forgotten");
+        warn!(error = %e, "link upgrade: unverified card not forgotten");
     }
     if state
         .paths
@@ -301,7 +301,7 @@ pub(super) async fn on_m3<T: Transport>(
                 note(events_tx, LinkPqCounter::PairPeerMismatch);
                 warn!(
                     link_id = %hex::encode(link_id),
-                    "LINK-PQ-UPGRADE: a pair Link proved a peer the pair does not name — Link closed"
+                    "link upgrade: a pair Link proved a peer the pair does not name — Link closed"
                 );
                 if admission == PairAdmission::Taken {
                     // The peer proved itself and so did this node (M2), so
@@ -337,7 +337,7 @@ pub(super) async fn on_m3<T: Transport>(
             info!(
                 link_id = %hex::encode(link_id),
                 peer = %hex::encode(peer),
-                "LINK-PQ-UPGRADE: Link upgraded (R)"
+                "Link upgraded (responder)"
             );
             emit(events_tx, NodeEvent::LinkPqUpgraded { link_id, peer });
             // A peer known only by its card's core is kept too. Its
@@ -362,12 +362,12 @@ pub(super) async fn on_m3<T: Transport>(
                     &state.store,
                     clock.unix_ms_i64(),
                 ) {
-                    warn!(error = %e, "LINK-PQ-UPGRADE: the peer's identity not kept");
+                    warn!(error = %e, "link upgrade: the peer's identity not kept");
                 } else if known_unproved
                     && state
                         .store
                         .known_dest_prekey(peer)
-                        .inspect_err(|e| warn!(error = %e, "LINK-PQ-UPGRADE: prekey unreadable, pulling part B"))
+                        .inspect_err(|e| warn!(error = %e, "link upgrade: prekey unreadable, pulling part B"))
                         .ok()
                         .flatten()
                         .is_none()
@@ -409,7 +409,7 @@ pub(super) async fn on_m3<T: Transport>(
                         link_id = %hex::encode(link_id),
                         named = %hex::encode(named),
                         proved = %hex::encode(peer),
-                        "LINK-PQ-DELIVERY-LEGS: restore marker names another peer — Link closed"
+                        "restore marker names another peer — Link closed"
                     );
                     close_link(
                         link_id,
@@ -436,7 +436,7 @@ pub(super) async fn on_m3<T: Transport>(
             .await;
         }
         Err(e) => {
-            error!(error = %e, "LINK-PQ-UPGRADE: M4 task failed");
+            error!(error = %e, "link upgrade: M4 task failed");
             finish_failure(
                 link_id,
                 None,
@@ -504,11 +504,11 @@ fn pair_admits(
                 state.rendezvous.load(&state.store);
                 info!(
                     peer = %hex::encode(peer),
-                    "TASK-595: the contact came on the offered secret — the pair moved"
+                    "the contact came on the offered secret — the pair moved"
                 );
             }
             Ok(false) => {}
-            Err(e) => warn!(error = %e, "TASK-595: the pair's offered secret not confirmed"),
+            Err(e) => warn!(error = %e, "the pair's offered secret not confirmed"),
         }
         return PairAdmission::Admitted;
     }
@@ -520,7 +520,7 @@ fn pair_admits(
     {
         Ok(true) => {
             if !asked_before && matches!(state.store.is_contact_request(&peer), Ok(true)) {
-                info!(peer = %hex::encode(peer), "TASK-581: a stranger took an own card — a request");
+                info!(peer = %hex::encode(peer), "a stranger took an own card — a request");
                 emit(events_tx, NodeEvent::ContactRequest { peer });
             }
         }
@@ -539,7 +539,7 @@ fn pair_admits(
             );
         }
         Err(e) => {
-            warn!(error = %e, "TASK-595: the card's secret not adopted");
+            warn!(error = %e, "the card's secret not adopted");
             return PairAdmission::NotNow;
         }
     }
@@ -548,7 +548,7 @@ fn pair_admits(
         // Adopted on disk and unreadable now: the next read of the store
         // brings it; this Link is not let through on a guess.
         Ok(None) | Err(_) => {
-            warn!("TASK-595: the adopted secret not read back");
+            warn!("the adopted secret not read back");
             return PairAdmission::NotNow;
         }
     }
@@ -569,11 +569,11 @@ fn pair_admits(
         &state.store,
         clock.unix_ms_i64(),
     ) {
-        warn!(error = %e, "TASK-595: the new contact's identity not kept");
+        warn!(error = %e, "the new contact's identity not kept");
     }
     info!(
         peer = %hex::encode(peer),
-        "TASK-595: first contact on an own card — its secret is the pair's now"
+        "first contact on an own card — its secret is the pair's now"
     );
     state.profile_push.begin_anew(&peer);
     PairAdmission::Admitted
@@ -608,7 +608,7 @@ fn adopt_card_locked(
     // disk for the unlock to wipe it. It is let in after that, as a
     // stranger — a request — and not from memory now.
     if state.rendezvous.forgot(&peer) {
-        info!(peer = %hex::encode(peer), "TASK-620: a forgotten contact on an own card — not until the unlock");
+        info!(peer = %hex::encode(peer), "a forgotten contact on an own card — not until the unlock");
         return PairAdmission::NotNow;
     }
     if !state.rendezvous.card_takes(secret, &peer) {
@@ -624,7 +624,7 @@ fn adopt_card_locked(
         crate::spool::seal_card_adopt_to_self(me, &record)
     });
     if !spooled {
-        warn!("TASK-620: the card adopted while locked not spooled — Link refused for now");
+        warn!("the card adopted while locked not spooled — Link refused for now");
         return PairAdmission::NotNow;
     }
     let a_request = !state.rendezvous.has(&peer);
@@ -647,11 +647,11 @@ fn adopt_card_locked(
         &state.store,
         received_at,
     ) {
-        warn!(error = %e, "TASK-620: the new contact's identity not kept while locked");
+        warn!(error = %e, "the new contact's identity not kept while locked");
     }
     info!(
         peer = %hex::encode(peer),
-        "TASK-620: first contact on an own card while locked — adopted in memory, spooled"
+        "first contact on an own card while locked — adopted in memory, spooled"
     );
     state.profile_push.begin_anew(&peer);
     PairAdmission::Admitted

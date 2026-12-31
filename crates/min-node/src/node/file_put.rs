@@ -105,7 +105,7 @@ pub(super) fn holder_for(
         // Named for another recipient: the node holds it only for that one.
         Ok(false) => None,
         Err(e) => {
-            warn!(error = %e, "TASK-336: holder not recorded — the reference names none");
+            warn!(error = %e, "file upload: holder not recorded — the reference names none");
             None
         }
     }
@@ -148,11 +148,11 @@ pub(super) fn start(
         Ok(true) => {}
         Ok(false) => return,
         Err(e) => {
-            warn!(error = %e, "TASK-336: upload not started");
+            warn!(error = %e, "upload not started");
             return;
         }
     }
-    info!(file_id = %hex::encode(file_id), "TASK-336: upload waits for the tick");
+    info!(file_id = %hex::encode(file_id), "upload waits for the tick");
     if let Ok(Some(up)) = state.store.file_upload(&file_id) {
         emit(
             events_tx,
@@ -182,7 +182,7 @@ pub(super) fn cancel(
         Ok(true) => {}
         Ok(false) => return,
         Err(e) => {
-            warn!(error = %e, "TASK-336: upload not cancelled");
+            warn!(error = %e, "upload not cancelled");
             return;
         }
     }
@@ -190,7 +190,7 @@ pub(super) fn cancel(
         state.file_uploads.end(&link, None);
     }
     state.file_uploads.forget_payment(&file_id);
-    info!(file_id = %hex::encode(file_id), "TASK-336: upload cancelled");
+    info!(file_id = %hex::encode(file_id), "upload cancelled");
     emit(
         events_tx,
         NodeEvent::FileUpload {
@@ -268,7 +268,7 @@ pub(super) async fn start_uploads<T: Transport>(
                 info!(
                     file_id = %hex::encode(up.file_id),
                     node = %hex::encode(up.node),
-                    "TASK-336: upload starts"
+                    "upload starts"
                 );
             }
             Err(_) => state.file_uploads.note_failed(up.file_id, now),
@@ -347,7 +347,7 @@ fn pay(file_id: FileId, cost: u32, epoch: u64, state: &mut NodeLoopState) -> boo
         warn!(
             cost,
             max = crate::config::MAX_ACCEPTED_STAMP_COST,
-            "TASK-935: the node's price of a file is over the ceiling"
+            "the node's price of a file is over the ceiling"
         );
         return false;
     }
@@ -364,7 +364,7 @@ fn pay(file_id: FileId, cost: u32, epoch: u64, state: &mut NodeLoopState) -> boo
     if !state.file_uploads.start_paying(file_id) {
         return false;
     }
-    info!(file_id = %hex::encode(file_id), cost, "TASK-935: the place on the node is being paid for");
+    info!(file_id = %hex::encode(file_id), cost, "file upload: the place on the node is being paid for");
     state.propagation.stamps.spawn(
         vec![request.stamp_material(&row.node, epoch)],
         cost,
@@ -391,7 +391,7 @@ pub(super) async fn on_stamp<T: Transport>(
             stamp: *stamp,
         }),
         other => {
-            warn!(outcome = ?other.err(), "TASK-935: stamp work failed — the upload waits");
+            warn!(outcome = ?other.err(), "stamp work failed — the upload waits");
             None
         }
     };
@@ -469,7 +469,7 @@ pub(super) async fn on_response<T: Transport>(
                 bytes,
                 segments_sent,
                 elapsed_ms,
-                "TASK-336: the node holds the file"
+                "the node holds the file"
             );
             UploadState::OnNode
         }
@@ -482,7 +482,7 @@ pub(super) async fn on_response<T: Transport>(
         Some(PutAnswer::Later) => {
             info!(
                 file_id = %hex::encode(file_id),
-                "TASK-935: the node checks no more stamps now — the upload waits"
+                "the node checks no more stamps now — the upload waits"
             );
             state
                 .file_uploads
@@ -493,7 +493,7 @@ pub(super) async fn on_response<T: Transport>(
             warn!(
                 file_id = %hex::encode(file_id),
                 ?refusal,
-                "TASK-336: the node will not hold the file"
+                "the node will not hold the file"
             );
             UploadState::Refused
         }
@@ -521,7 +521,7 @@ pub(super) async fn on_response<T: Transport>(
             },
         ),
         Ok(false) => {}
-        Err(e) => warn!(error = %e, "TASK-336: upload state not recorded"),
+        Err(e) => warn!(error = %e, "upload state not recorded"),
     }
     state.file_uploads.end(&link_id, None);
     state.file_uploads.forget_payment(&file_id);
@@ -546,7 +546,7 @@ async fn send_segment<T: Transport>(
         warn!(
             file_id = %hex::encode(file_id),
             segment,
-            "TASK-336: the node asked a segment past the file — refused"
+            "the node asked a segment past the file — refused"
         );
         state.file_uploads.end(&link_id, Some(now));
         return;
@@ -565,7 +565,7 @@ async fn send_segment<T: Transport>(
     let raw = match read {
         Ok(raw) => raw,
         Err(e) => {
-            warn!(error = %e, "TASK-336: sealed file unreadable — upload waits");
+            warn!(error = %e, "sealed file unreadable — upload waits");
             state.file_uploads.end(&link_id, Some(now));
             return;
         }
@@ -597,7 +597,7 @@ async fn send_segment<T: Transport>(
                     file_id = %hex::encode(file_id),
                     segment,
                     bytes = raw.len(),
-                    "TASK-336: segment uploading"
+                    "segment uploading"
                 );
                 return;
             }
@@ -605,7 +605,7 @@ async fn send_segment<T: Transport>(
                 state.file_uploads.note_sent(&link_id, segment, now);
                 return;
             }
-            Err(e) => warn!(error = %e, "TASK-336: segment start_send failed"),
+            Err(e) => warn!(error = %e, "file upload: segment start_send failed"),
         }
     }
     state.file_uploads.end(&link_id, Some(now));
@@ -635,7 +635,7 @@ pub(super) async fn drive<T: Transport>(clock: Clock, transport: &T, state: &mut
     for up in state.file_uploads.take_stalled(now) {
         info!(
             file_id = %hex::encode(up.file_id),
-            "TASK-336: upload stalled — resumes later"
+            "upload stalled — resumes later"
         );
     }
     let dead: Vec<_> = state
@@ -650,7 +650,7 @@ pub(super) async fn drive<T: Transport>(clock: Clock, transport: &T, state: &mut
         if let Some(up) = state.file_uploads.end(&link, Some(now)) {
             info!(
                 file_id = %hex::encode(up.file_id),
-                "TASK-336: upload's Link gone — resumes later"
+                "upload's Link gone — resumes later"
             );
         }
     }
