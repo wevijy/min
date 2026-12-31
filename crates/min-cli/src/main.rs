@@ -90,10 +90,10 @@ enum LabelOrderArg {
 /// `run --ble` and the flags that need it (TASK-459).
 #[derive(clap::Args, Debug)]
 struct BleArgs {
-    /// TASK-459: be a BLE neighbour of the Android app through BlueZ
+    /// Be a BLE neighbour of the Android app through BlueZ
     /// (`bluetoothd`): advertise and serve the Min GATT profile, scan for
     /// it and dial. Mutually exclusive with `--server` and `--listen`.
-    /// TASK-821: with `--auto` one node holds Wi-Fi and BLE at once, as the
+    /// With `--auto` one node holds Wi-Fi and BLE at once, as the
     /// phone does, and with transport on relays between them.
     #[arg(long, default_value_t = false, conflicts_with_all = ["server", "listen"])]
     ble: bool,
@@ -106,7 +106,7 @@ struct BleArgs {
     adapter: Option<String>,
     /// When our central writes its RX label: `before` the challenge (the
     /// default, which today's Android peripheral needs) or `after` the
-    /// proof (the Android central's order; the TASK-461 field arm).
+    /// proof (the Android central's order).
     #[arg(long, value_enum, requires = "ble")]
     ble_label_order: Option<LabelOrderArg>,
 }
@@ -115,7 +115,7 @@ struct BleArgs {
 #[command(
     name = "min",
     version,
-    about = "Min — privacy-first mesh messenger (Step 1c CLI)"
+    about = "Min — privacy-first mesh messenger: a node, a relay and a chat in the terminal"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -177,7 +177,7 @@ enum Command {
     /// One of `--server` (TCP client to a remote peer / rnsd), `--listen`
     /// (start our own TCP server) or `--auto --device <ifname>` (AutoInterface
     /// multicast peer discovery + UDP data plane) or `--ble` (BLE through
-    /// BlueZ, TASK-459) is required.
+    /// BlueZ) is required.
     Run {
         /// Name of the persistent identity (the account's nickname).
         #[arg(long)]
@@ -193,31 +193,28 @@ enum Command {
         /// Mutually exclusive with `--server` and `--listen`.
         #[arg(long, default_value_t = false, conflicts_with_all = ["server", "listen"])]
         auto: bool,
-        /// TASK-459: the BLE mode and its flags. Boxed: the variant is
+        /// The BLE mode and its flags. Boxed: the variant is
         /// large enough already (`clippy::large_enum_variant`).
         #[command(flatten)]
         ble: Box<BleArgs>,
         /// Network interface name for AutoInterface (for example, `wlan0`).
-        /// `IFACE-AUTO-LIMITS` item 2: optional — without it every suitable
-        /// interface is adopted (`iface::select_all_auto_interfaces`).
+        /// Optional: without it every suitable interface is adopted.
         #[arg(long)]
         device: Option<String>,
-        /// Aspect destination for LXMF (default "delivery", compatible with Sideband/Columba).
+        /// Aspect destination for LXMF (default "delivery").
         #[arg(long, default_value = DELIVERY_ASPECT)]
         aspect: String,
         /// How many seconds to run. 0 = forever (until Ctrl-C or the peer closes).
         #[arg(long, default_value_t = 0)]
         seconds: u64,
-        /// NET-RENDEZVOUS §3.8.4 item 6: dest-hash of the node (`id=` from the link
-        /// `min://node?…`), if it was given. Declared only together with
-        /// `--server` (in client mode, checking that "the one who answered" is the expected node
-        /// makes sense only on the connecting side). After connecting,
-        /// a path to this hash is requested with the same mechanism that already handles
-        /// `send --to` without `--to-pub` (`resolve_via_path_request_with_retries`):
-        /// the address is checked against part A of the PQ bundle over the Link (TASK-207), so
-        /// a MITM that changes the IP without the private keys cannot forge it. If nothing answers
-        /// within `--id-timeout` — the node is not confirmed, `run` fails with an error
-        /// (fail-closed), rather than continuing silently without verification.
+        /// The address of the node we expect behind `--server`: `id=` of its
+        /// `min://node?…` link. It is asked for after connecting and checked
+        /// against the node's keys, so someone who only took over the IP
+        /// cannot answer for it. With no answer within `--id-timeout`, `run`
+        /// fails instead of going on unverified.
+        // The path request is the one `send --to` makes without `--to-pub`
+        // (`resolve_via_path_request_with_retries`); the address is checked
+        // against part A of the PQ bundle over the Link (TASK-207).
         // `conflicts_with_all` next to `requires`, not instead of it: on its own
         // `requires = "server"` does not reject `--expect-id --listen …` without
         // `--server` (verified by reproduction on clap 4.6 — `requires` does not
@@ -229,7 +226,7 @@ enum Command {
         /// Timeout for waiting for confirmation of `--expect-id` (path response).
         #[arg(long, default_value_t = 15)]
         id_timeout: u64,
-        /// Bare `n1` — the wrapper without TLS. Switched off (TASK-768):
+        /// Bare `n1` — the wrapper without TLS. Switched off:
         /// refused with an error; serve `--tls` instead.
         #[arg(long, requires = "listen", conflicts_with_all = ["server", "auto"])]
         wrap: bool,
@@ -252,13 +249,13 @@ enum Command {
         /// the client trusts it only after that key answers there.
         #[arg(long, requires = "listen")]
         public_endpoint: Option<std::net::SocketAddr>,
-        /// TASK-458: where files pulled from a peer are saved: a `card-add`
+        /// Where files pulled from a peer are saved: a `card-add`
         /// contact's up to 16 MiB at once, any other on `/get`. Lines typed
         /// on stdin are sent (`/help` lists the commands).
         #[arg(long, default_value = "min-received")]
         files_dir: PathBuf,
     },
-    /// TASK-458: show this node's contact card — the QR frames a phone
+    /// Show this node's contact card — the QR frames a phone
     /// scans in "Add contact → Scan", in a loop until Ctrl-C, or the
     /// `min://intro` link with `--link`.
     CardShow {
@@ -276,7 +273,7 @@ enum Command {
         #[arg(long, default_value_t = 300)]
         frame_ms: u64,
     },
-    /// TASK-458: take a phone's contact card in — the link its "Link" button
+    /// Take a phone's contact card in — the link its "Link" button
     /// copies (`min://intro?c=…`); `-` reads it from stdin.
     CardAdd {
         /// Name of the persistent identity (the account's nickname).
@@ -285,7 +282,7 @@ enum Command {
         /// The card link, or `-` for stdin.
         link: String,
     },
-    /// TASK-97: check the ML-DSA-65 signature of a downloaded node release;
+    /// Check the ML-DSA-65 signature of a downloaded node release;
     /// the exit is 0 only when it is right. `install.sh` calls it on an update.
     VerifyRelease {
         /// The public key in DER (`openssl pkey -pubout -outform DER`).
@@ -297,8 +294,7 @@ enum Command {
         /// The signed file (`SHA256SUMS`).
         file: PathBuf,
     },
-    /// NET-RENDEZVOUS item 1: prints a link `min://node?h=&p=&id=&n=` (§3.8)
-    /// for the current node — to hand out to those who want to connect.
+    /// Print the `min://node?h=&p=&id=&n=` link of this node — to hand out to those who want to connect.
     NodeLink {
         /// Name of the persistent identity (the account's nickname).
         #[arg(long)]
@@ -306,21 +302,21 @@ enum Command {
         /// Public host the node listens on: IPv4, IPv6 or DNS name.
         #[arg(long)]
         host: String,
-        /// Port. Required — there is no default (§3.8.2 item 1): a common default would itself
+        /// Port. Required — there is no default: a common default would itself
         /// become a signature by which Min could be blocked.
         #[arg(long)]
         port: u16,
-        /// TASK-776: another road to the node, `[host:]port[/wifi|/cell]`;
+        /// Another road to the node, `[host:]port[/wifi|/cell]`;
         /// repeatable, tried in the order given after `--host`/`--port`. The
         /// host defaults to `--host`; the mark limits the road to one kind of
         /// network. Example: `--also 443/wifi` for closed Wi-Fi that lets
         /// only 443 out.
         #[arg(long, value_parser = AlsoProfile::parse)]
         also: Vec<AlsoProfile>,
-        /// The `n=` label: a signature of who gives the link, NOT the node name (§3.8.4 item 7).
+        /// The `n=` label: a signature of who gives the link, NOT the node name.
         #[arg(long)]
         label: Option<String>,
-        /// Bare `n1` — the wrapper without TLS. Switched off (TASK-768):
+        /// Bare `n1` — the wrapper without TLS. Switched off:
         /// refused with an error; give `--tls` instead.
         #[arg(long)]
         wrap: bool,
@@ -331,7 +327,7 @@ enum Command {
         tls: bool,
     },
     /// Establish a Link with the responder: LINKREQUEST → LRPROOF → verify the signature,
-    /// then derive the session key. Step 3b. Uses a direct TCP connection (without rnsd).
+    /// then derive the session key. Uses a direct TCP connection (without rnsd).
     Link {
         /// Name of the initiator's persistent identity (our identity).
         #[arg(long)]
@@ -363,17 +359,17 @@ enum Command {
         /// Message text (UTF-8); with `--file`, the file's caption.
         #[arg(long, required_unless_present_any = ["file", "voice", "image"])]
         text: Option<String>,
-        /// TASK-821 K3: send this file the way the app does — sealed into
+        /// Send this file the way the app does — sealed into
         /// this identity's files and named in the message by reference
         /// (`min:file`). The recipient pulls it from this node, so the
         /// command waits until the recipient says it has the file whole.
         #[arg(long, conflicts_with_all = ["voice", "image"])]
         file: Option<PathBuf>,
-        /// TASK-821 K3: send this recorded voice note (an .ogg Opus file) the
+        /// Send this recorded voice note (an .ogg Opus file) the
         /// way the app does — inside the message, marked `min:voice`.
         #[arg(long, conflicts_with = "image")]
         voice: Option<PathBuf>,
-        /// TASK-821 K3: send this photo (.png, .webp or .jpg) the way the
+        /// Send this photo (.png, .webp or .jpg) the way the
         /// app sends a photo — inside the message, with `--text` as its
         /// caption.
         #[arg(long)]
@@ -385,19 +381,16 @@ enum Command {
         #[arg(long, default_value_t = 60)]
         timeout: u64,
     },
-    /// `PROP-NODE-STATS-ABSENT`: a snapshot of the propagation queue on request —
-    /// how many rows there are, how many bytes, for how many recipients, and when
-    /// the oldest arrived. Previously the only way was to read the
-    /// tracing log `"propagation queue"` (GC tick, once per cycle); here the same
-    /// number is available at once. "Who is flooding" is not answered — the
-    /// `propagation_queue` table does not store this metadata by construction.
+    /// A snapshot of the queue of a storage node: how many messages wait, how
+    /// many bytes, for how many recipients, and when the oldest arrived. Who
+    /// sent them is not shown: the node does not store it.
     PropagationStats {
         /// Name of the persistent identity whose DB is read
         /// (`messages.db` in the account's directory).
         #[arg(long)]
         identity: String,
     },
-    /// TASK-627: run a node on a server in one command — a relay, or with
+    /// Run a node on a server in one command — a relay, or with
     /// `--role mail` a mail node too. The first start makes the node in
     /// `--home` and prints the link and QR for phones; later starts find it.
     Serve(serve::ServeArgs),
@@ -2202,6 +2195,50 @@ mod tests {
             ]
         );
         let _transport = MultiTransport::new(ifaces);
+    }
+
+    /// The help is read by people who run a node: it carries no task
+    /// numbers and no names of our design pages.
+    #[test]
+    fn help_carries_no_internal_labels() {
+        fn collect(cmd: &clap::Command, out: &mut Vec<(String, String)>) {
+            let mut add = |place: String, text: Option<&clap::builder::StyledStr>| {
+                out.extend(text.map(|t| (place, t.to_string())));
+            };
+            let name = cmd.get_name().to_owned();
+            add(name.clone(), cmd.get_about());
+            add(name.clone(), cmd.get_long_about());
+            for arg in cmd.get_arguments() {
+                let place = format!("{name} --{}", arg.get_id());
+                add(place.clone(), arg.get_help());
+                add(place, arg.get_long_help());
+            }
+            for sub in cmd.get_subcommands() {
+                collect(sub, out);
+            }
+        }
+        // `IFACE-AUTO-LIMITS` is a label, `ML-DSA-65` is not.
+        fn has_label(text: &str) -> bool {
+            text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                .any(|word| {
+                    let long = |p: &&str| p.len() >= 3 && p.bytes().all(|b| b.is_ascii_uppercase());
+                    word.starts_with("TASK-") || word.split('-').filter(long).count() >= 2
+                })
+                || ["§", "Step ", " item "].iter().any(|m| text.contains(m))
+        }
+        assert!(
+            has_label("see TASK-1") && has_label("IFACE-AUTO-LIMITS") && !has_label("ML-DSA-65")
+        );
+
+        let mut texts = Vec::new();
+        collect(&<Cli as clap::CommandFactory>::command(), &mut texts);
+        assert!(texts.len() > 60, "only {} help texts seen", texts.len());
+        let bad: Vec<_> = texts.iter().filter(|(_, t)| has_label(t)).collect();
+        assert!(
+            bad.is_empty(),
+            "{} help texts carry labels: {bad:#?}",
+            bad.len()
+        );
     }
 
     /// TASK-821: a bridge of Wi-Fi and BLE is refused under an IFAC

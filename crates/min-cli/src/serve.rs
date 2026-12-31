@@ -44,7 +44,7 @@ pub(crate) struct ServeArgs {
     /// high one: a common default would be a signature to block Min by.
     #[arg(long)]
     port: Option<u16>,
-    /// TASK-776: another road to the node in its link,
+    /// Another road to the node in its link,
     /// `[host:]port[/wifi|/cell]`; repeatable and remembered (given again,
     /// the list is replaced). Without a host the node listens on that port
     /// too; with one, the road is the operator's (a second address, a
@@ -518,7 +518,7 @@ async fn run(home: &NodeHome, p: Prepared, shutdown: CancellationToken) -> Resul
             identity = %my_pub.hex_hash(),
             listen = %server.local_addr,
             role = %p.role,
-            "TASK-627: serving"
+            "serving"
         );
     }
     node_loop(
@@ -561,14 +561,14 @@ pub(crate) fn catch_stop_signals() -> Result<CancellationToken> {
                 _ = term.recv() => {}
                 _ = int.recv() => {}
             }
-            info!("TASK-628: stop signal, shutting down");
+            info!("stop signal, shutting down");
             on_signal.cancel();
         });
     }
     #[cfg(not(unix))]
     tokio::spawn(async move {
         let _ = tokio::signal::ctrl_c().await;
-        info!("TASK-628: stop signal, shutting down");
+        info!("stop signal, shutting down");
         on_signal.cancel();
     });
     Ok(shutdown)
