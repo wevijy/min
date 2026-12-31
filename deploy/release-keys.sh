@@ -8,10 +8,13 @@
 #   deploy/release-keys.sh line DIR          their public halves: RELEASE_KEY of install.sh
 #   deploy/release-keys.sh sign DIR FILE     FILE.<kind>.sig beside FILE, one per key
 #
-# `make` asks for a passphrase of each key (give the same one), `sign` asks for
-# it again. RELEASE_KEYS_OPEN=1 leaves throwaway keys without one, for tests.
+# All three share one passphrase. It is asked for, or taken from RELEASE_KEYS_PASS.
+# RELEASE_KEYS_OPEN=1 leaves throwaway keys without one, for tests.
 # Whoever loses DIR can never update an installed node: keep two copies.
 set -euo pipefail
+
+# ssh-keygen takes a passphrase from a program only: this script, called back.
+[ -z "${RELEASE_KEYS_SAY:-}" ] || { printf '%s\n' "$RELEASE_KEYS_PASS"; exit; }
 
 die() { echo "release-keys: $1" >&2; exit 1; }
 [ $# -ge 2 ] || { sed -n '3,13p' "$0" >&2; exit 2; }
@@ -20,18 +23,31 @@ WHAT="$1" DIR="$2"
 NAMESPACE=min-node
 OPEN="${RELEASE_KEYS_OPEN:-0}"
 openssl list -signature-algorithms 2> /dev/null | grep -i ML-DSA-65 > /dev/null || die "OpenSSL 3.5 or newer is needed"
+SELF="$(realpath "$0")"
+ask() { local said; IFS= read -rsp "$1: " said; echo >&2; printf '%s' "$said"; }
+keygen() { RELEASE_KEYS_SAY=1 SSH_ASKPASS="$SELF" SSH_ASKPASS_REQUIRE=force ssh-keygen -q "$@"; }
 
 case "$WHAT" in
   make)
     [ ! -e "$DIR" ] || die "$DIR exists"
+    if [ "$OPEN" = 1 ]; then
+      ssh=(-N "") pem=()
+    else
+      if [ -z "${RELEASE_KEYS_PASS:-}" ]; then
+        RELEASE_KEYS_PASS="$(ask "New passphrase")"
+        [ "$RELEASE_KEYS_PASS" = "$(ask "Again")" ] || die "the two differ"
+      fi
+      [ "${#RELEASE_KEYS_PASS}" -ge 6 ] || die "a passphrase has 6 characters or more"
+      ssh=() pem=(-aes-256-cbc -pass env:RELEASE_KEYS_PASS)
+    fi
     umask 077
     mkdir -p "$DIR"
-    if [ "$OPEN" = 1 ]; then ssh=(-N "") pem=(); else ssh=() pem=(-aes-256-cbc); fi
+    export RELEASE_KEYS_PASS="${RELEASE_KEYS_PASS:-}"
     # An empty comment: by default it is the user and the computer.
-    ssh-keygen -q -t ed25519 -C "" "${ssh[@]}" -f "$DIR/ssh-ed25519"
-    ssh-keygen -q -t rsa -b 4096 -C "" "${ssh[@]}" -f "$DIR/ssh-rsa"
+    keygen -t ed25519 -C "" "${ssh[@]}" -f "$DIR/ssh-ed25519"
+    keygen -t rsa -b 4096 -C "" "${ssh[@]}" -f "$DIR/ssh-rsa"
     openssl genpkey -quiet -algorithm ML-DSA-65 "${pem[@]}" -out "$DIR/ml-dsa-65"
-    openssl pkey -in "$DIR/ml-dsa-65" -pubout -outform DER -out "$DIR/ml-dsa-65.pub"
+    openssl pkey -in "$DIR/ml-dsa-65" -passin env:RELEASE_KEYS_PASS -pubout -outform DER -out "$DIR/ml-dsa-65.pub"
     ;;
   line)
     # `ssh-keygen` writes "kind body" with the comment left empty.
@@ -39,10 +55,18 @@ case "$WHAT" in
     ;;
   sign)
     FILE="${3:?}"
+    if grep -q ENCRYPTED "$DIR/ml-dsa-65"; then
+      [ -n "${RELEASE_KEYS_PASS:-}" ] || RELEASE_KEYS_PASS="$(ask "Passphrase")"
+    fi
+    export RELEASE_KEYS_PASS="${RELEASE_KEYS_PASS:-}"
+    # Every signature or none.
+    trap 'rm -f "$FILE".{ssh-ed25519,ssh-rsa,ml-dsa-65}.sig' EXIT
     for kind in ssh-ed25519 ssh-rsa; do
-      ssh-keygen -q -Y sign -f "$DIR/$kind" -n "$NAMESPACE" - < "$FILE" > "$FILE.$kind.sig"
+      keygen -Y sign -f "$DIR/$kind" -n "$NAMESPACE" - < "$FILE" > "$FILE.$kind.sig"
     done
-    openssl pkeyutl -sign -inkey "$DIR/ml-dsa-65" -rawin -in "$FILE" -out "$FILE.ml-dsa-65.sig"
+    openssl pkeyutl -sign -inkey "$DIR/ml-dsa-65" -passin env:RELEASE_KEYS_PASS -rawin \
+      -in "$FILE" -out "$FILE.ml-dsa-65.sig"
+    trap - EXIT
     ;;
   *) die "make, line or sign" ;;
 esac

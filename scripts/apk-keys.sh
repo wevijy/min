@@ -4,6 +4,7 @@
 #
 #   scripts/apk-keys.sh make DIR          three new keys in a new DIR/apk.p12
 #   scripts/apk-keys.sh sign DIR IN OUT   the APK IN, signed again, as OUT
+#   scripts/apk-keys.sh close DIR         from the next release on, no way back to `base` alone
 #
 # `base` is RSA-4096 and every Android checks it. Android 17 and newer check a
 # pair instead: another RSA-4096 and the post-quantum ML-DSA-65, both at once
@@ -16,7 +17,7 @@
 set -euo pipefail
 
 die() { echo "apk-keys: $1" >&2; exit 1; }
-[ $# -ge 2 ] || { sed -n '3,15p' "$0" >&2; exit 2; }
+[ $# -ge 2 ] || { sed -n '3,16p' "$0" >&2; exit 2; }
 WHAT="$1" DIR="$2"
 STORE="$DIR/apk.p12"
 
@@ -58,15 +59,16 @@ case "$WHAT" in
       "$JDK/bin/keytool" -genkeypair -keystore "$STORE" -storetype PKCS12 -storepass:env APK_KEYS_PASS \
         -alias "$alias" -keyalg "$alg" $size -dname CN=Min -validity 18250 2> /dev/null
     done
-    # The pair takes over what `base` had installed. Without rollback an APK signed
-    # by `base` alone does not install over the pair: with it, breaking RSA would be
-    # enough after all. `permission` stays: the app declares one of its own, and
-    # Android 17 refuses the update from `base` to the pair without it.
+    # The pair takes over what `base` had installed. With rollback an APK signed by
+    # `base` alone still installs over the pair: the way out if the pair fails on
+    # some phone, as Android advises for the first releases. While it is open,
+    # breaking RSA is enough: `close` ends it. `permission` stays: the app declares
+    # one of its own, and Android 17 refuses the update to the pair without it.
     for half in pair-rsa pair-pq; do
       # shellcheck disable=SC2046
       apksigner rotate --out "$DIR/lineage-$half" --old-signer $(key base) \
         --set-installed-data true --set-shared-uid false --set-permission true \
-        --set-rollback false --set-auth false \
+        --set-rollback true --set-auth false \
         --new-signer $(key "$half")
     done
     ;;
@@ -77,7 +79,8 @@ case "$WHAT" in
     [ -n "${APK_KEYS_PASS:-}" ] || APK_KEYS_PASS="$(ask "Passphrase")"
     export APK_KEYS_PASS
     # shellcheck disable=SC2046
-    apksigner sign --v4-signing-enabled false --out "$OUT" \
+    # Files stay where they are, or F-Droid cannot put this signature on its own build.
+    apksigner sign --v4-signing-enabled false --alignment-preserved true --out "$OUT" \
       $(key base) \
       --next-signer $(key pair-rsa) --signer-lineage "$DIR/lineage-pair-rsa" --hybrid-signer-role classical \
       --next-signer $(key pair-pq) --signer-lineage "$DIR/lineage-pair-pq" --hybrid-signer-role pqc \
@@ -89,5 +92,16 @@ case "$WHAT" in
     done
     grep -E "^Verified.*: true|SHA-256 digest" <<< "$said" | grep -v "public key" || true
     ;;
-  *) die "make or sign" ;;
+  close)
+    [ -e "$STORE" ] || die "no $STORE"
+    [ -n "${APK_KEYS_PASS:-}" ] || APK_KEYS_PASS="$(ask "Passphrase")"
+    export APK_KEYS_PASS
+    for half in pair-rsa pair-pq; do
+      # shellcheck disable=SC2046
+      apksigner lineage --in "$DIR/lineage-$half" --out "$DIR/lineage-$half.new" \
+        --signer $(key base) --set-rollback false
+      mv "$DIR/lineage-$half.new" "$DIR/lineage-$half"
+    done
+    ;;
+  *) die "make, sign or close" ;;
 esac
