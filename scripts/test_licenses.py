@@ -123,6 +123,42 @@ class AssetDrift(unittest.TestCase):
         self.assertIn("missing", problems[0])
 
 
+class Notice(unittest.TestCase):
+    """The lists in NOTICE are written by the script, so they cannot lag behind."""
+
+    META = {
+        ("serde", "1.0.0"): {"name": "serde", "version": "1.0.0", "license": "MIT", "source": "registry"},
+        ("rand", "0.8.1"): {"name": "rand", "version": "0.8.1", "license": "MIT", "source": "registry"},
+        ("rand", "0.10.0"): {"name": "rand", "version": "0.10.0", "license": "MIT", "source": "registry"},
+        ("min-node", "0.1.0"): {"name": "min-node", "version": "0.1.0", "license": "Apache-2.0", "source": None},
+    }
+    ASSET = asset([entry("maven", "androidx.core:core", "1.19.1"), entry("rust", "serde", "1.0.0")])
+    BLANK = "Min\n[rust packages]\n[end]\nby hand\n[android libraries]\n[end]\ntail\n"
+
+    def filled(self):
+        return licenses.fill_notice(self.BLANK, self.META, self.ASSET)
+
+    def test_every_third_party_package_is_listed_and_the_rest_is_kept(self):
+        self.assertEqual(
+            self.filled(),
+            "Min\n[rust packages]\n  rand 0.8.1, 0.10.0 -- MIT\n  serde 1.0.0 -- MIT\n[end]\nby hand\n"
+            "[android libraries]\n  androidx.core:core 1.19.1 -- MIT\n[end]\ntail\n",
+        )
+
+    def test_a_current_notice_is_green(self):
+        self.assertEqual(licenses.notice_drift(self.filled(), self.META, self.ASSET), [])
+
+    def test_an_old_version_is_red_and_named(self):
+        old = self.filled().replace("serde 1.0.0", "serde 0.9.0")
+        problems = licenses.notice_drift(old, self.META, self.ASSET)
+        self.assertEqual(len(problems), 2)
+        self.assertTrue(all("serde" in p for p in problems), problems)
+
+    def test_a_notice_without_a_list_is_red(self):
+        problems = licenses.notice_drift("Min\n", self.META, self.ASSET)
+        self.assertIn("[rust packages]", problems[0])
+
+
 class LiveTree(unittest.TestCase):
     def test_checked_in_asset_matches_the_tree(self):
         out = io.StringIO()

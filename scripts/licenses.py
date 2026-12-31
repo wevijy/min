@@ -17,9 +17,13 @@ from what the APK actually contains:
   * Maven artifacts on the release runtime classpath —
     `android/app/gradle.lockfile`, licences from the POMs in Gradle's cache.
 
-    scripts/licenses.py generate   rewrite the asset (needs a Gradle build
+The same run fills the two lists of NOTICE: every third-party package of
+Cargo.lock and the Android libraries of the release. The words around the
+lists are written by hand.
+
+    scripts/licenses.py generate   rewrite both (needs a Gradle build
                                    for the POM cache, and crate sources)
-    scripts/licenses.py check      0 = asset matches the tree, 1 = drift
+    scripts/licenses.py check      0 = both match the tree, 1 = drift
 
 `check` needs neither the POM cache nor licence files: it compares the
 asset's entry list with the graph and the lockfile, and it turns red when a
@@ -41,6 +45,8 @@ import xml.etree.ElementTree as ET
 TREE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OVERLAY = "android/app/licenses/overlay.toml"
 ASSET = "android/app/src/main/assets/licenses.json"
+NOTICE = "NOTICE"
+NOTICE_LISTS = ("rust packages", "android libraries")
 LOCKFILE = "android/app/gradle.lockfile"
 FFI_CRATE = "min-ffi"
 ANDROID_TARGETS = ("aarch64-linux-android", "x86_64-linux-android")
@@ -342,6 +348,48 @@ def build_asset(tree: str, overlay: dict) -> dict:
             "texts": dict(sorted(texts.bodies.items()))}
 
 
+# ── NOTICE ────────────────────────────────────────────────────────────────
+
+
+def notice_list(packages: list[tuple[str, str, str]]) -> str:
+    """One line for a name and its licence, with every version of it."""
+    versions: dict[tuple[str, str], list[str]] = {}
+    for name, version, licence in packages:
+        versions.setdefault((name, licence), []).append(version)
+    by_number = lambda v: [int(n) for n in re.findall(r"\d+", v)]
+    return "".join(f"  {name} {', '.join(sorted(vs, key=by_number))} -- {licence}\n"
+                   for (name, licence), vs in sorted(versions.items()))
+
+
+def notice_block(title: str) -> re.Pattern:
+    return re.compile(rf"(?<=^\[{re.escape(title)}\]\n)(?:  .*\n)*(?=\[end\]$)", re.M)
+
+
+def notice_lists(meta: dict[tuple[str, str], dict], asset: dict) -> dict[str, str]:
+    rust = [(p["name"], p["version"], p["license"]) for p in meta.values() if p["source"]]
+    maven = [(e["name"], e["version"], e["license"]) for e in asset["entries"] if e["kind"] == "maven"]
+    return dict(zip(NOTICE_LISTS, (notice_list(rust), notice_list(maven))))
+
+
+def fill_notice(notice: str, meta, asset) -> str:
+    for title, lines in notice_lists(meta, asset).items():
+        notice = notice_block(title).sub(lambda _: lines, notice)
+    return notice
+
+
+def notice_drift(notice: str, meta, asset) -> list[str]:
+    problems = []
+    for title, lines in notice_lists(meta, asset).items():
+        found = notice_block(title).search(notice)
+        if not found:
+            problems.append(f"{NOTICE}: no list between [{title}] and [end]")
+            continue
+        have, want = set(found[0].splitlines()), set(lines.splitlines())
+        problems += [f"{NOTICE}: not in the tree:{line}" for line in sorted(have - want)]
+        problems += [f"{NOTICE}: missing:{line}" for line in sorted(want - have)]
+    return problems
+
+
 def generate(tree: str) -> int:
     asset = build_asset(tree, load_overlay(tree))
     path = os.path.join(tree, ASSET)
@@ -349,7 +397,12 @@ def generate(tree: str) -> int:
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(asset, fh, ensure_ascii=False, indent=1)
         fh.write("\n")
-    print(f"licenses: wrote {ASSET}: {summary(asset)}")
+    path = os.path.join(tree, NOTICE)
+    with open(path, encoding="utf-8") as fh:
+        notice = fill_notice(fh.read(), cargo_metadata(tree), asset)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(notice)
+    print(f"licenses: wrote {NOTICE} and {ASSET}: {summary(asset)}")
     return 0
 
 
@@ -380,6 +433,8 @@ def check(tree: str, overlay_path: str = OVERLAY) -> int:
     if asset is not None:
         problems += asset_drift(expected_keys(meta, shipped, coords, overlay), asset)
         problems += asset_integrity(asset)
+        with open(os.path.join(tree, NOTICE), encoding="utf-8") as fh:
+            problems += notice_drift(fh.read(), meta, asset)
     if problems:
         for p in problems:
             print(f"licenses: {p}", file=sys.stderr)
