@@ -1,6 +1,10 @@
+<img src="site/favicon.svg" width="72" alt="">
+
 # Min
 
 **A privacy-first mesh messenger that keeps working when the internet does not.**
+
+https://github.com/user-attachments/assets/7affeea5-8fa5-4b72-9635-e728d1bf8e92
 
 Min runs its own protocol, grown out of [Reticulum](https://reticulum.network/),
 over Bluetooth LE, local Wi-Fi, and TCP, so two phones in the same room — or two
@@ -8,13 +12,36 @@ phones several relay hops apart — can exchange messages with no carrier, no
 server, and no account. It does not interoperate with Reticulum networks. Encryption is always on. Metadata is treated as an
 attack surface, not an afterthought.
 
-> **Status: pre-release.** The protocol stack, the crypto, and the Android app
+> **Status: beta.** The protocol stack, the crypto, and the Android app
 > are implemented and covered by tests, but Min has **not** been through an
-> external security audit, has no published builds (`git tag` carries no
-> release tag), and has been tried only by its author on a few phones, not in
-> the field at large. Do not rely on it
+> external security audit, and before this release only its author had tried it,
+> on a few phones. Do not rely on it
 > where the consequence of a leak is serious.
 > See [Security](#security) and `docs/known-issues.md`.
+
+## Install
+
+**Android 10 or newer, 64-bit phone:** download the APK with `arm64-v8a` in its
+name from [the latest release](https://github.com/wevijy/min/releases/latest)
+and open it. Android will ask you to allow installing apps from your browser.
+
+F-Droid is next: we will apply after this release. Google Play and the App Store
+are planned; there is no iPhone version yet.
+
+<details>
+<summary>Check that the APK is ours</summary>
+
+`apksigner verify --print-certs FILE.apk` from build-tools 37 or newer prints the
+SHA-256 of the certificates.
+They must be these:
+
+| | |
+|---|---|
+| RSA-4096, every Android | `2a5ac0d7e96fab563c2cd79df317a7919f68d0a6205865e447afd429517a7e95` |
+| RSA-4096, Android 17 and newer | `8abc2f02579823dab2033ecd28b232bd499f513f4c4a1599d722c2da4b07360a` |
+| ML-DSA-65, Android 17 and newer | `12cb4654cf9fc26363c0f7915c01ea997a10416671cff22454428e70ed755cd3` |
+
+</details>
 
 ## What works today
 
@@ -44,10 +71,9 @@ blocking it would cut everyone off at once. So nodes are added by people:
 1. **Someone you know has a node.** Ask for its link or QR code. In Min:
    Settings → Network → Add node, then paste the link or scan the code.
 2. **You have a server.** In Min: Settings → Network → Add node → Put on my own
-   server. Min logs in over SSH and installs the node itself. This works from the
-   first published build of the node on; until then the screen says there is
-   nothing to install yet. It is new: if something goes wrong, write to GitHub
-   Issues. To install by hand, see `deploy/README.md`.
+   server. Min logs in over SSH and installs the node itself. It is new: if
+   something goes wrong, write to GitHub Issues. To install by hand, see
+   `deploy/README.md`.
 3. **Share it.** Open the node's page in Min and send its link to the people you
    write to.
 
@@ -189,7 +215,7 @@ Min will not grow military, surveillance, tactical, or AI-training features —
 no MAVLink, no ATAK/CoT, no tactical-radio interfaces, no telemetry. This is a
 standing position, not a matter of priorities: such contributions are declined
 rather than deferred. Video calls are out of scope: LoRa and BLE bandwidth cannot carry
-them honestly. Voice calls may come after the first release, and only through a
+them honestly. Voice calls may come later, and only through a
 node. Link previews are out of scope because they leak the recipient's reading
 habits to a third party.
 

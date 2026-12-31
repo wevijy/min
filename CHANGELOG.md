@@ -4,8 +4,7 @@ All notable changes to Min are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-**There has been no release yet.** The first one is the beta 0.1.0, cut once
-the list of checks on two real phones is passed, not when nothing is left to do.
+The first release is the beta 0.1.0.
 
 A release is a tag `vX.Y.Z`; the APK and the node program are built from that
 commit. While the first number is 0:
@@ -22,6 +21,18 @@ commit. `0.0.N` below were internal builds and were never published. This file
 says what a user or a packager would care about; the rest is in `git log`.
 
 ## [Unreleased]
+
+## [0.1.0] — 2026-12-31
+
+The first public release, a beta. Nothing older was published, so nobody has to update.
+
+Min is a messenger for Android that works without the internet: two people write to each other over Bluetooth, over the same Wi-Fi, or through a node that one of them or a friend keeps on a server. There is no account and no phone number. Text, photos, voice messages, files, reactions, disappearing messages, blocking and an encrypted backup work.
+
+- **To install:** Android 10 or newer on a 64-bit phone. Take the APK with `arm64-v8a` in its name; the `x86_64` one is for emulators.
+- **To put a node on a server:** `deploy/README.md`, or Settings → Network → Add node in the app.
+- **What to know first:** there has been no external security audit, and before this release only the author had tried Min, on a few phones. Do not rely on it where a leak would do serious harm. What an observer can see is listed in `SECURITY.md`, known problems in `docs/known-issues.md`.
+
+The lists below are what changed since the last internal build, 0.0.21.
 
 ### Added
 

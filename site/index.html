@@ -277,7 +277,7 @@ nav a .ext{ display: inline-block; margin-left: 3px; opacity: .55; font-size: .8
 }
 
 .cta-row{ display: flex; flex-direction: column; align-items: flex-start; gap: 14px; }
-.cta-soon{ display: flex; flex-wrap: wrap; gap: 10px; }
+.cta-links{ display: flex; flex-wrap: wrap; gap: 10px; }
 
 .btn{
   display: inline-flex;
@@ -305,25 +305,6 @@ nav a .ext{ display: inline-block; margin-left: 3px; opacity: .55; font-size: .8
   color: var(--muted);
 }
 .btn-ghost:hover{ border-color: var(--idle); color: var(--text); }
-.btn[aria-disabled="true"]{
-  background: transparent;
-  border-color: var(--rule-soft);
-  color: var(--dim);
-  cursor: not-allowed;
-  pointer-events: none;
-  padding: 9px 14px;
-  font-size: .89rem;
-  gap: 8px;
-}
-.btn .soon{
-  font-family: var(--mono);
-  font-size: .68rem;
-  letter-spacing: .08em;
-  padding: 2px 7px;
-  border: 1px solid var(--rule);
-  border-radius: 999px;
-  color: var(--dim);
-}
 
 .hero-note{
   font-family: var(--mono);
@@ -684,14 +665,14 @@ footer{
 
         <div class="cta-row">
           <a class="btn btn-primary" href="#route" data-en="See how it works">Как это работает</a>
-          <span class="cta-soon">
-            <span class="btn" aria-disabled="true" data-en="Download APK<span class=&quot;soon&quot;>with the beta v0.1.0</span>">Скачать APK<span class="soon">с бетой v0.1.0</span></span>
-            <span class="btn" aria-disabled="true" data-en="Source code<span class=&quot;soon&quot;>with the beta v0.1.0</span>">Исходный код<span class="soon">с бетой v0.1.0</span></span>
+          <span class="cta-links">
+            <a class="btn btn-ghost" href="https://github.com/wevijy/min/releases/latest" data-en="Download APK">Скачать APK</a>
+            <a class="btn btn-ghost" href="https://github.com/wevijy/min" data-en="Source code">Исходный код</a>
           </span>
         </div>
 
-        <p class="hero-note" data-en="<b>Pre-release.</b> The protocol stack, the cryptography and the Android app are written and covered by tests. There has been no external security audit, there are no published builds, and it has not been tested in the field.">
-          <b>До релиза.</b> Протокольный стек, криптография и Android-приложение написаны и покрыты тестами. Внешнего аудита безопасности не было, опубликованных сборок нет, в поле не проверялось.
+        <p class="hero-note" data-en="<b>Beta.</b> The protocol stack, the cryptography and the Android app are written and covered by tests. There has been no external security audit, and before this release only its author had tried it, on a few phones.">
+          <b>Бета.</b> Протокольный стек, криптография и Android-приложение написаны и покрыты тестами. Внешнего аудита безопасности не было, а до этого выпуска его пробовал только автор — на нескольких телефонах.
         </p>
       </div>
 
@@ -944,8 +925,8 @@ footer{
           </div>
           <div class="limit">
             <i>—</i>
-            <span data-en="<b>No published builds yet.</b> The first one is the beta v0.1.0: a signed APK next to the source code on GitHub.">
-              <b>Опубликованных сборок пока нет.</b> Первой будет бета v0.1.0: подписанный APK рядом с исходным кодом на GitHub.
+            <span data-en="<b>A first beta.</b> Before v0.1.0 only the author had tried Min, on a few phones. Expect rough edges and write about them in GitHub Issues.">
+              <b>Это первая бета.</b> До v0.1.0 Min пробовал только автор, на нескольких телефонах. Шероховатости будут — пишите о них в GitHub Issues.
             </span>
           </div>
           <div class="limit">
@@ -982,7 +963,7 @@ footer{
     <div class="foot-meta">
       <span>Apache-2.0</span>
       <span data-en="Protocol: own, derived from Reticulum (public domain)">Протокол: свой, на основе Reticulum (public domain)</span>
-      <span data-en="Pre-release · no published builds">До релиза · опубликованных сборок нет</span>
+      <span data-en="Beta">Бета</span>
     </div>
   </div>
 </footer>

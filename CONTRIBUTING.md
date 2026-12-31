@@ -4,7 +4,7 @@
 
 ## Before you write code
 
-Min is pre-release and moves fast. GitHub Issues hold the main known problems,
+Min is in beta and moves fast. GitHub Issues hold the main known problems,
 not everything the maintainers have planned. If you plan to work on something,
 check there first and open an issue saying so, so two people do not fix the same
 thing.

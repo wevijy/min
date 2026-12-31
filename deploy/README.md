@@ -13,14 +13,16 @@ and a QR code to add the node in the app.
 
 It needs a Linux with systemd (Debian, Ubuntu, Fedora and the like) and root:
 
-    sudo bash install.sh --file ./min
+    curl -fsSLO https://github.com/wevijy/min/releases/latest/download/install.sh && sudo bash install.sh
 
-`install.sh` is next to this file; the next section builds `min`. From the
-first release on the build is downloaded, in one line; what is downloaded runs
+The script downloads the node from the latest release. What it downloads runs
 only if the checksum and three signatures are right: Ed25519, RSA-4096 and the
 post-quantum ML-DSA-65. A server with OpenSSL older than 3.5 cannot check the
 third at the first installation and says so; on updates the installed program
 checks it itself.
+
+To install a build of your own (the next section makes `min`), run the script
+next to this file: `sudo bash install.sh --file ./min`.
 
 The script asks whether to keep messages for those who are offline, sets up a
 service (without root, starts by itself after a reboot), opens the port in ufw
@@ -38,7 +40,7 @@ runs the node: alone it is a menu, with a word it does the thing at once:
 | `min-node protect` | advice on protecting the server; it changes nothing |
 | `min-node remove` | remove the node |
 
-Without questions: `sudo bash install.sh --yes --role mail --file ./min`; the
+Without questions: `sudo bash install.sh --yes --role mail`; the
 link is all that goes to stdout. Such an installation goes on to the end even if
 the connection to the server is lost. One that asks its questions at a terminal
 is then undone whole, like any installation that is stopped; if it was killed

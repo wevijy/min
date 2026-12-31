@@ -15,7 +15,7 @@ Please include: what you found, how to reproduce it, which version you tested,
 and what an attacker gains. A proof of concept helps more than a description.
 
 The targets are an acknowledgement within **7 days** and an assessment within
-**30 days**. Min is a small pre-release project maintained in spare time; these
+**30 days**. Min is a small project in beta, maintained in spare time; these
 are honest targets, not an SLA.
 
 ## Scope
@@ -268,5 +268,6 @@ The current list is tracked as GitHub issues.
 
 ## Supported versions
 
-None yet. There has been no release; only `main` is maintained.
+The latest release, now 0.1. Fixes come out as a new release; older ones are not
+patched.
 

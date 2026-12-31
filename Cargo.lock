@@ -1881,7 +1881,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "min-channel"
-version = "0.0.21"
+version = "0.1.0"
 dependencies = [
  "hex",
  "min-packet",
@@ -1892,7 +1892,7 @@ dependencies = [
 
 [[package]]
 name = "min-cli"
-version = "0.0.21"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1916,7 +1916,7 @@ dependencies = [
 
 [[package]]
 name = "min-crypto"
-version = "0.0.21"
+version = "0.1.0"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -1935,7 +1935,7 @@ dependencies = [
 
 [[package]]
 name = "min-ffi"
-version = "0.0.21"
+version = "0.1.0"
 dependencies = [
  "hex",
  "min-crypto",
@@ -1960,7 +1960,7 @@ dependencies = [
 
 [[package]]
 name = "min-identity"
-version = "0.0.21"
+version = "0.1.0"
 dependencies = [
  "bip39",
  "ed25519-dalek",
@@ -1977,7 +1977,7 @@ dependencies = [
 
 [[package]]
 name = "min-lxmf"
-version = "0.0.21"
+version = "0.1.0"
 dependencies = [
  "hex",
  "min-identity",
@@ -1989,7 +1989,7 @@ dependencies = [
 
 [[package]]
 name = "min-node"
-version = "0.0.21"
+version = "0.1.0"
 dependencies = [
  "hex",
  "min-channel",
@@ -2019,7 +2019,7 @@ dependencies = [
 
 [[package]]
 name = "min-packet"
-version = "0.0.21"
+version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -2033,7 +2033,7 @@ dependencies = [
 
 [[package]]
 name = "min-path"
-version = "0.0.21"
+version = "0.1.0"
 dependencies = [
  "min-identity",
  "min-packet",
@@ -2041,7 +2041,7 @@ dependencies = [
 
 [[package]]
 name = "min-provision"
-version = "0.0.21"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "hex",
@@ -2058,7 +2058,7 @@ dependencies = [
 
 [[package]]
 name = "min-ratchet"
-version = "0.0.21"
+version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
  "hkdf",
@@ -2080,7 +2080,7 @@ dependencies = [
 
 [[package]]
 name = "min-resource"
-version = "0.0.21"
+version = "0.1.0"
 dependencies = [
  "hex",
  "min-crypto",
@@ -2093,7 +2093,7 @@ dependencies = [
 
 [[package]]
 name = "min-sim"
-version = "0.0.21"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -2116,7 +2116,7 @@ dependencies = [
 
 [[package]]
 name = "min-store"
-version = "0.0.21"
+version = "0.1.0"
 dependencies = [
  "hex",
  "libsqlite3-sys",
@@ -2131,7 +2131,7 @@ dependencies = [
 
 [[package]]
 name = "min-transport"
-version = "0.0.21"
+version = "0.1.0"
 dependencies = [
  "bluer",
  "bytes",

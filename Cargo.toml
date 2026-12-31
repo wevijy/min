@@ -30,7 +30,7 @@ members = [
 # When which number grows is said at the top of CHANGELOG.md. The crates' Rust API
 # is internal and promises no stability: a change in it raises nothing by itself.
 # `scripts/check-version.py` keeps this line, Cargo.lock and the changelog together.
-version = "0.0.21"
+version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
 license = "Apache-2.0"

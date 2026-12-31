@@ -14,18 +14,15 @@ that needs no carrier, no company's server and no account. Encryption is always
 on. Metadata is kept to a minimum, and where it cannot be hidden, that is said
 openly.
 
-## Where we are — 2026-12-30
+## Where we are — 2026-12-31
 
-**Getting ready for the first release, the beta `0.1.0`.** It is about
+**The first release is out: the beta `0.1.0`.** It is about
 conversations between two people: text, photos, voice messages, files, reactions,
 disappearing messages, blocking and backup, over Bluetooth, local Wi-Fi and
 through a node on somebody's server.
 
 Groups and channels are written in the core and hidden in the app: people in them
 do not have addresses that change yet, so an observer could recognise them.
-
-What is left before the release: publish the source, create the signing keys,
-build and sign the app and the node.
 
 What nobody should be misled about:
 
@@ -41,8 +38,9 @@ What an observer can see is listed in `SECURITY.md`.
 
 ### 0.1 — the beta
 
-The source on GitHub, then the app and the node in GitHub Releases. The beta
-collects no statistics. App stores may come later.
+The source is on GitHub, the app and the node are in GitHub Releases. The beta
+collects no statistics. F-Droid is next: we will apply after this release.
+Google Play and the App Store are planned; there is no iPhone version yet.
 
 ### 0.2 — confidence
 
