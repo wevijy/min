@@ -113,7 +113,14 @@ improving on the analysis is:
   peer, the announce must match its address and keys, so forging it takes
   breaking Ed25519 — within reach of a future quantum attacker. Either way,
   a forged route lets the attacker drop or delay messages and observe
-  metadata — who talks to whom, when, and how much. It does not let them
+  metadata: which address packets go to, when, and how much. For contacts
+  made through a card that is an address of the pair, new every hour, and it
+  names neither of them. Three things can still point at people: a direct
+  connection (over TCP it shows the IP address); timing, which can join one
+  hour's address to the next; and the card itself, whose holders can work out
+  the address until the pair moves to a secret of its own. A server or a
+  storage node answers on a permanent address and is recognised by it. A
+  forged route does not let the attacker
   read or alter content, nor pass as the peer: messages travel under the
   hybrid pair envelope or an upgraded Link, and a peer's keys come in a
   bundle signed with Ed25519 and ML-DSA-65. A plain LXMF Resource, signed
