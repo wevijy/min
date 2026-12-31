@@ -43,6 +43,8 @@ class CheckVersion(unittest.TestCase):
             "CHANGELOG.md": CHANGELOG.format(v=v, unreleased=unreleased),
             "README.md": README,
             "README.ru.md": README,
+            "rust-toolchain.toml": '[toolchain]\nchannel = "1.97.1"\n',
+            "deploy/Containerfile": "ARG RUST_VERSION=1.97.1\nFROM rust\n",
             "CONTRIBUTING.md": "Fast.\n",
             "CONTRIBUTING.ru.md": "Быстро.\n",
             "ROADMAP.md": "Where.\n",
@@ -86,6 +88,10 @@ class CheckVersion(unittest.TestCase):
     def test_a_bump_that_left_the_lock_file_behind(self) -> None:
         self.edit("Cargo.lock", '"0.1.0"', '"0.0.21"')
         self.assert_red("min-node")
+
+    def test_a_raised_toolchain_that_left_the_node_image_behind(self) -> None:
+        self.edit("rust-toolchain.toml", "1.97.1", "1.97.2")
+        self.assert_red("deploy/Containerfile")
 
     def test_versions_go_down_the_changelog(self) -> None:
         self.edit("CHANGELOG.md", "[0.0.20]", "[0.2.0]")

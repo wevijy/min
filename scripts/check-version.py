@@ -10,6 +10,9 @@ is said at the top of CHANGELOG.md. Every commit is checked because the bump to
 0.0.21 left the changelog behind and nobody saw it. Without `--tag` the tags of
 earlier releases are looked up in git; CI passes the tag it runs on, since its
 checkout has no others.
+
+The Rust toolchain is one too: the server's node is built in an image that names
+its own, and the tests must have run on that same compiler.
 """
 
 import argparse
@@ -63,6 +66,9 @@ def sections(root: Path) -> list[Version]:
 
 def every_commit(root: Path, version: Version) -> list[str]:
     bad = []
+    toolchain = tomllib.loads(read(root, "rust-toolchain.toml"))["toolchain"]["channel"]
+    if f"ARG RUST_VERSION={toolchain}\n" not in read(root, "deploy/Containerfile"):
+        bad.append(f"deploy/Containerfile: RUST_VERSION is not {toolchain}, the one in rust-toolchain.toml")
     if max(version[1:]) > 99:
         bad.append(f"Cargo.toml: {dotted(version)}: Android's versionCode has two digits for each of the last two numbers")
     for package in tomllib.loads(read(root, "Cargo.lock"))["package"]:

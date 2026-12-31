@@ -1,4 +1,7 @@
 [toolchain]
-channel = "stable"
+# A number, not "stable": clippy is an error here, and a new Rust adds lints, so
+# a moving channel turns the gate red without a change in the code. Raised by
+# hand, together with RUST_VERSION in deploy/Containerfile.
+channel = "1.97.1"
 components = ["rustfmt", "clippy"]
 profile = "minimal"

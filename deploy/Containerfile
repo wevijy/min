@@ -15,7 +15,7 @@ ARG JOBS=4
 ENV CARGO_BUILD_JOBS=${JOBS}
 # OpenSSL and SQLCipher are built from source: a C compiler, perl, make.
 RUN apk add --no-cache build-base perl make linux-headers
-# `rust-toolchain.toml` names the channel; the image's own toolchain is it.
+# The version `rust-toolchain.toml` names; the image's own toolchain is it.
 ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
 WORKDIR /src
 
