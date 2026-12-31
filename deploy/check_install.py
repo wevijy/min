@@ -61,8 +61,10 @@ class Server:
     def __init__(self, release: Path, *flags: str, image: str = SYSTEMD_IMAGE) -> None:
         self.name = f"min-t876-{uuid.uuid4().hex[:8]}"
         self.key = (release / "key.line").read_text().strip()
+        # A public IPv6 address of this computer would be the container's too, and
+        # a node behind NAT, which the scenes are about, would find one to give.
         run("podman", "run", "-d", "--name", self.name, "--systemd=always", "--privileged",
-            *flags, image)
+            "--sysctl", "net.ipv6.conf.all.disable_ipv6=1", *flags, image)
         run("podman", "cp", f"{release}/.", f"{self.name}:/rel")
         self.wait_boot()
 

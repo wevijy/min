@@ -250,7 +250,7 @@ def refusals(s: Vps) -> str:
     """Every refusal a person can cause, by name and with nothing left."""
     s.refuses("WrongPassword", PASSWORD="not-this")
     s.refuses("WrongPassword", LOGIN="nobody-like-that")
-    s.refuses("NoRelease", RELEASE_URL="")
+    s.refuses("NoRelease", RELEASE_KEY="")
     s.refuses("Unreachable", PORT=free_port(), FINGERPRINT="SHA256:x")
     s.refuses("DownloadFailed", RELEASE_URL="file:///nowhere")
     s.refuses("NodeDidNotStart", NODE_PORT=22)

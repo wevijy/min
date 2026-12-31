@@ -24,7 +24,9 @@ ENGINE="$(command -v podman || command -v docker)" || die "podman or docker is n
 for kind in ssh-ed25519 ssh-rsa ml-dsa-65; do
   grep -q "PRIVATE KEY" "$KEYS/$kind" || die "$KEYS/$kind is not a private key"
 done
-"$REPO/deploy/release-keys.sh" line "$KEYS" > /dev/null || die "no public halves in $KEYS"
+LINE="$("$REPO/deploy/release-keys.sh" line "$KEYS")" || die "no public halves in $KEYS"
+# Signed with other keys, a release is refused by every node there is.
+grep -qF -- "$LINE" "$REPO/deploy/install.sh" || die "install.sh trusts other keys than those in $KEYS"
 [ ! -e "$OUT" ] || { [ -d "$OUT" ] && [ -z "$(ls -A "$OUT")" ]; } || die "$OUT is not empty: a release takes a new directory"
 [ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ] || die "there are uncommitted changes: commit them first"
 COMMIT="$(git -C "$REPO" rev-parse HEAD)"
