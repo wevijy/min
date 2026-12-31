@@ -40,12 +40,19 @@ case "$WHAT" in
       [ "${#RELEASE_KEYS_PASS}" -ge 6 ] || die "a passphrase has 6 characters or more"
       ssh=() pem=(-aes-256-cbc -pass env:RELEASE_KEYS_PASS)
     fi
+    export RELEASE_KEYS_PASS="${RELEASE_KEYS_PASS:-}"
+    # With no answer ssh-keygen goes on and leaves the key without a passphrase.
+    [ "$OPEN" = 1 ] || [ "$(RELEASE_KEYS_SAY=1 "$SELF" 2> /dev/null)" = "$RELEASE_KEYS_PASS" ] ||
+      die "$SELF cannot be run by ssh-keygen: is it executable?"
     umask 077
     mkdir -p "$DIR"
-    export RELEASE_KEYS_PASS="${RELEASE_KEYS_PASS:-}"
     # An empty comment: by default it is the user and the computer.
     keygen -t ed25519 -C "" "${ssh[@]}" -f "$DIR/ssh-ed25519"
     keygen -t rsa -b 4096 -C "" "${ssh[@]}" -f "$DIR/ssh-rsa"
+    for kind in ssh-ed25519 ssh-rsa; do
+      [ "$OPEN" = 1 ] || ! ssh-keygen -y -P "" -f "$DIR/$kind" > /dev/null 2>&1 ||
+        { rm -f "$DIR"/ssh-{ed25519,rsa}{,.pub}; rmdir "$DIR"; die "$kind came out without a passphrase"; }
+    done
     openssl genpkey -quiet -algorithm ML-DSA-65 "${pem[@]}" -out "$DIR/ml-dsa-65"
     openssl pkey -in "$DIR/ml-dsa-65" -passin env:RELEASE_KEYS_PASS -pubout -outform DER -out "$DIR/ml-dsa-65.pub"
     ;;

@@ -91,6 +91,10 @@ case "$WHAT" in
       grep -qF "$(sha256 "$alias")" <<< "$said" || { rm -f "$OUT"; die "the APK is not signed by $alias"; }
     done
     grep -E "^Verified.*: true|SHA-256 digest" <<< "$said" | grep -v "public key" || true
+    # The first signer of a lineage is `base`.
+    apksigner lineage --in "$DIR/lineage-pair-pq" --print-certs -v 2> /dev/null |
+      grep -m 1 "rollback capability" | grep -q "false" ||
+      echo "apk-keys: an APK signed by base alone still installs over this one, until: $0 close $DIR" >&2
     ;;
   close)
     [ -e "$STORE" ] || die "no $STORE"

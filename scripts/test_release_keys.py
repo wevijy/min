@@ -53,6 +53,18 @@ class OnePassphrase(unittest.TestCase):
                 else ["ssh-keygen", "-y", "-P", "", "-f", self.keys / kind], capture_output=True)
             self.assertNotEqual(opened.returncode, 0, f"{kind} opens without the passphrase")
 
+    def test_no_key_is_left_open_when_the_passphrase_cannot_be_handed_over(self) -> None:
+        # ssh-keygen that gets no answer goes on with an empty passphrase.
+        deaf = Path(self.tmp.name) / "deaf.sh"
+        deaf.write_text(SCRIPT.read_text())
+        deaf.chmod(0o600)
+        made = Path(self.tmp.name) / "open"
+        env = os.environ | {"RELEASE_KEYS_PASS": "four plain words"}
+        ran = subprocess.run(["bash", deaf, "make", made], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             env=env, start_new_session=True, timeout=60)
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertFalse(made.exists(), "keys without a passphrase stayed on the disk")
+
     def test_sign_asks_once_or_takes_the_variable(self) -> None:
         for name, how in (("asked", {"said": "four plain words\n"}), ("given", {"RELEASE_KEYS_PASS": "four plain words"})):
             ran, sigs = self.sign(name, **how)
