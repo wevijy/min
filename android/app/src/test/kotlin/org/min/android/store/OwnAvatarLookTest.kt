@@ -13,7 +13,7 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * TASK-833 (Pixel 6a, 2026-12-18): one's own avatar in Settings (56 dp)
  * and on the profile (88 dp) was drawn from the micro-avatar, at most
- * 24 px, stretched to 150–230 px: «в виде пикселей». The avatar takes the
+ * 24 px, stretched to 150–230 px: visible pixels. The avatar takes the
  * smallest version whose side reaches the size shown, the largest when
  * none does. Sides are read from the real encoded headers (native decoder).
  */

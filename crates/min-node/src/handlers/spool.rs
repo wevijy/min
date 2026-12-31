@@ -79,7 +79,7 @@ pub(super) fn spool_row_allowance(record_bytes: usize) -> i64 {
 /// as a 1-1 row: the row keeps none of these fields, and the MLS handshake
 /// would be lost with them. One list for both spool sites — the copies had
 /// drifted, and the fragments of a Welcome cut over the MTU were spooled
-/// with the join they carried (TASK-252, scene (ж) in `min-sim`).
+/// with the join they carried (TASK-252, a scene in `min-sim`).
 pub(super) fn carries_group_meta(lxmf: &min_lxmf::LxmfMessage) -> bool {
     lxmf.kp_request
         || lxmf.kp_response.is_some()

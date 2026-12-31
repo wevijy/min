@@ -233,7 +233,7 @@ private fun rememberDataLine(): String {
         value = withContext(Dispatchers.IO) {
             val app = MinApp.from(ctx)
             val identity = app.activeIdentity ?: return@withContext null
-            // TASK-855: the total «Данные и память» shows on top, pictures and
+            // TASK-855: the total "Data and storage" shows on top, pictures and
             // voice notes inside messages and the cache with it.
             runCatching {
                 val usage = app.nodeRepository.filesUsage(identity, app.fileLimitsStore.limits)

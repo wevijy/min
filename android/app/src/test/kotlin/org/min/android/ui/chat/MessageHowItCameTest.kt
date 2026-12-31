@@ -24,7 +24,7 @@ import uniffi.min_ffi.PeerLink
 import uniffi.min_ffi.MsgStatus as FfiMsgStatus
 
 /**
- * TASK-812 (decided 2026-12-16): «Сведения о сообщении» of an incoming message
+ * TASK-812 (decided 2026-12-16): "Message details" of an incoming message
  * say how it reached the phone — the interface and how many relays it went
  * through — to everyone, from what the core recorded on receipt.
  *

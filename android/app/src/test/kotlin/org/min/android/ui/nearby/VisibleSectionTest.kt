@@ -21,9 +21,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * TASK-657: «Быть видимым» on Nearby — the button opens the window, the
+ * TASK-657: "Be visible" on Nearby — the button opens the window, the
  * open window shows its code and turns off early, a visible neighbour shows
- * as «Кто-то рядом · код» until its window is over.
+ * as "Someone nearby · code" until its window is over.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)

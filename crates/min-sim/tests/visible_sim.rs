@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-657: «Быть видимым» on the air.
+//! TASK-657: "Be visible" on the air.
 //!
 //! Scenes over lossless Bluetooth edges attached by hand
 //! (`SimNet::connect_via`), as `nearby_contacts_sim`: nobody announces

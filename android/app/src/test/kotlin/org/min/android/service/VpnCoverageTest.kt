@@ -18,7 +18,7 @@ import org.robolectric.shadows.ShadowNetworkCapabilities
 
 /**
  * TASK-474: a VPN that covers Min drops its Wi-Fi neighbours' packets, and
- * the app said nothing. The «Сеть» screen says so while Wi-Fi is on, and
+ * the app said nothing. The "Network" screen says so while Wi-Fi is on, and
  * stops as soon as the VPN no longer covers Min.
  */
 @RunWith(RobolectricTestRunner::class)

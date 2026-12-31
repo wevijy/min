@@ -14,8 +14,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
 /**
- * TASK-855: a picture or voice note inside a message, deleted from «Данные и
- * память», leaves the message with its picture type or file name and no
+ * TASK-855: a picture or voice note inside a message, deleted from "Data and
+ * storage", leaves the message with its picture type or file name and no
  * bytes; the history then gives no size. The bubble says what was there
  * instead of an empty place or a player that cannot play. Controls: the
  * same message as the history gives it with its bytes still here.

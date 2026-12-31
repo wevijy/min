@@ -186,9 +186,9 @@ data class SettingsSearchResult(val hits: List<SettingsHit>, val retriedAs: Stri
  * TASK-726: the rows [query] finds, best first. A title that starts with
  * the query ranks over one where a word does, over one that merely holds it
  * (3 letters and up), over a synonym; a section a little over a row; then
- * alphabetically. Case and «ё» do not matter. When nothing is found and the
- * query reads as typed in the other layout («ntvf»), it is read in that one
- * («тема»).
+ * alphabetically. Case and the dots of the Russian "yo" do not matter. When nothing is found and the
+ * query reads as typed in the other layout ("ntvf"), it is read in that one
+ * (the Russian for "theme").
  */
 fun searchSettings(query: String, entries: List<SearchEntry>, locale: Locale = Locale.getDefault()): SettingsSearchResult {
     val q = normalize(query.trim())

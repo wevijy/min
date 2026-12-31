@@ -19,9 +19,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * TASK-402: the crop screen hands back what the person framed: «Готово»
+ * TASK-402: the crop screen hands back what the person framed: "Done"
  * gives the centre square at first, a turn swaps the picture's sides, and
- * «Отмена» gives nothing.
+ * "Cancel" gives nothing.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w360dp-h800dp")

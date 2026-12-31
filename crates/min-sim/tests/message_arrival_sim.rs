@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! TASK-812: an incoming message keeps how it reached the phone — the
 //! interface its delivering packet came over and the Reticulum header hops
-//! it carried — so "Message info" can say «Wi-Fi, через 1 узел».
+//! it carried — so "Message details" can say "Wi-Fi, 1 relay".
 //!
 //! Two arms, registered before the first run:
 //!

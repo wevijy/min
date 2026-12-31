@@ -36,7 +36,7 @@ import uniffi.min_ffi.MsgStatus as FfiMsgStatus
 
 /**
  * TASK-858 AC #2: a photo freed from "Data and storage" while its chat is
- * open shows «Фото удалено с телефона» in that chat at once: the model the
+ * open shows "Photo removed from this phone" in that chat at once: the model the
  * chat reads takes the store's answer again, with no leaving and coming back.
  */
 @RunWith(RobolectricTestRunner::class)

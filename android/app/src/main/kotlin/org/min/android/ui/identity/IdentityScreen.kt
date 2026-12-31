@@ -209,7 +209,7 @@ private fun ProfileSection(
     }
 
     /**
-     * TASK-402: «Готово» on the crop screen. One square, two encodings: the
+     * TASK-402: "Done" on the crop screen. One square, two encodings: the
      * micro-avatar under the wire cap (the same avatar goes to the peer,
      * `min:avatar`) and the full photo, kept on this phone for now.
      */
@@ -412,7 +412,7 @@ private fun ProfileHeader(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         // TASK-830: with a full photo the avatar opens it, as in Telegram;
-        // changing it is the viewer's camera, and the «Фото профиля» row.
+        // changing it is the viewer's camera, and the "Profile photo" row.
         val photoLabel = stringResource(if (onOpen != null) R.string.profile_photo_open else R.string.account_photo)
         // The camera mark sits on the avatar's lower right edge, inside its box.
         Box(modifier = Modifier.size(HeaderAvatar + CameraOverhang)) {

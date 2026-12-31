@@ -53,7 +53,7 @@ fun ScreenHeader(
                 text = title,
                 color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleLarge,
-                // TASK-453: «Восстановление и резервная копия» at font 1.3.
+                // TASK-453: the Russian title of "Recovery and backup" at font 1.3.
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )

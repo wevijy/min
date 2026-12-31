@@ -39,7 +39,7 @@ import uniffi.min_ffi.FilePullState
  * and the peer saw a file tile with a small frame and ▶ on it, as if it were
  * a video; the downloaded photo opened in another app. A picture file, once
  * here, is now drawn as a picture in the bubble and a tap opens the in-app
- * viewer; before the download it shows its frame, its size and «Скачать»,
+ * viewer; before the download it shows its frame, its size and "Download",
  * with no ▶.
  */
 @RunWith(RobolectricTestRunner::class)

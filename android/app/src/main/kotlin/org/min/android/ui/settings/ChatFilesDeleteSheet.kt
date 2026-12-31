@@ -63,7 +63,7 @@ internal data class DeleteAsk(
 )
 
 /**
- * TASK-813 (design round 3, sheet «Удалить файлы с телефона?»): what the
+ * TASK-813 (design round 3, sheet "Delete files from the phone?"): what the
  * delete takes, by kind of file, and received and sent apart with what
  * deleting each means: a received file can be downloaded again while its
  * sender keeps it, a sent one is gone for good. Untick a kind or a side to

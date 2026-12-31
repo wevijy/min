@@ -7,7 +7,7 @@ import org.min.android.store.InterfaceStore.ThemeMode
 
 /**
  * TASK-680: `enableEdgeToEdge()` with the default `SystemBarStyle.auto` took the icon
- * contrast from the phone's `uiMode`. With the app theme set to «Тёмная» on a light
+ * contrast from the phone's `uiMode`. With the app theme set to "Dark" on a light
  * phone the status icons stayed dark on a dark screen and the navigation bar light.
  * The bars must follow the theme the app actually draws, except where the system
  * draws the bar content in the phone's theme: the buttons of the 3-button navigation.

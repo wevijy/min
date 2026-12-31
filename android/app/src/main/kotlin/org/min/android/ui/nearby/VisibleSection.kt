@@ -41,10 +41,10 @@ import org.min.android.ui.theme.MinSpacing
 import org.min.android.ui.theme.minColors
 
 /**
- * TASK-657 «Быть видимым» (decisions 2026-12-16): one card on Nearby.
+ * TASK-657 "Be visible" (decisions 2026-12-16): one card on Nearby.
  * Off: the button opens a window of 10 minutes. On: the code the
- * neighbours see, big, the minutes left and «Выключить раньше». Below, the
- * visible neighbours, «Кто-то рядом · код», by the rules of TASK-406: only
+ * neighbours see, big, the minutes left and "Turn off now". Below, the
+ * visible neighbours, "Someone nearby · code", by the rules of TASK-406: only
  * direct neighbours, gone with their link or their window.
  *
  * Step 1: a neighbour's row shows the code; sending it a request over the
@@ -142,7 +142,7 @@ internal fun VisibleSectionBody(
     }
 }
 
-/** «Кто-то рядом · 7K4-FQX», and the minutes its window has left. */
+/** "Someone nearby · 7K4-FQX", and the minutes its window has left. */
 @Composable
 private fun NeighbourRow(n: VisibleNeighbour, left: Int) {
     Row(

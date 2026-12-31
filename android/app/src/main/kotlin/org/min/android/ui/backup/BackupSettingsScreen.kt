@@ -897,7 +897,7 @@ internal fun WipeConfirmDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            // TASK-719 (design audit #14): «стереть» typed in lower case counts too.
+            // TASK-719 (design audit #14): the word typed in lower case counts too.
             DialogPrimaryButton(stop = true, enabled = typed.trim().equals(token, ignoreCase = true), onClick = onConfirm) {
                 Text(
                     stringResource(R.string.backup_wipe_confirm),

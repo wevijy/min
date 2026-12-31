@@ -29,7 +29,7 @@ enum class ChatPlace {
     /** §5 — the message menu. */
     MESSAGE_MENU,
 
-    /** §5, 5.2/5.3 — «Подробнее о сообщении». */
+    /** §5, 5.2/5.3 — "Message details". */
     MESSAGE_DETAILS,
 
     /** §3 — the input bar. */
@@ -96,7 +96,7 @@ enum class ChatElement(val place: ChatPlace) {
     REACTION_CHIPS(ChatPlace.BUBBLE),
     FILE_PICTURE(ChatPlace.BUBBLE),
 
-    /** TASK-855: a picture, voice note or file freed from «Данные и память». */
+    /** TASK-855: a picture, voice note or file freed from "Data and storage". */
     ATTACHMENT_FREED(ChatPlace.BUBBLE),
 
     REACTIONS(ChatPlace.MESSAGE_MENU),

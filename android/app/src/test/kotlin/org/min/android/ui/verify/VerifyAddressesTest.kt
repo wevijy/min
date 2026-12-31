@@ -18,7 +18,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
 /**
- * TASK-470: «Проверить контакт» shows the contact's and our own address —
+ * TASK-470: the check of a contact shows the contact's and our own address —
  * the value the CLI prints as `lxmf_destination=` and takes in `/to` — so
  * a phone contact can be told apart from a PC node.
  */

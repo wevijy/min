@@ -29,7 +29,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
 /**
- * TASK-670 (decided 2026-12-07, «как в телеграмме»): the mic of the input bar
+ * TASK-670 (decided 2026-12-07: as in Telegram): the mic of the input bar
  * records while it is held. Letting go sends, sliding toward the start edge
  * throws the note away, sliding up locks it to record hands-free until «Send»
  * or «Delete», and a tap too short to be a recording says how to record.

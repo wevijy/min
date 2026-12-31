@@ -408,7 +408,7 @@ pub enum NodeCommand {
         /// By how much the clock moved, seconds.
         by_secs: i64,
     },
-    /// TASK-657: «Быть видимым»: open a window of `minutes` (up to 60; `0`
+    /// TASK-657: "Be visible": open a window of `minutes` (up to 60; `0`
     /// for the default, 10) in
     /// which the direct neighbours see a short code under a temporary
     /// address (`node::visible`). An open window is replaced by a new one.
@@ -416,7 +416,7 @@ pub enum NodeCommand {
         /// How long the window lasts.
         minutes: u32,
     },
-    /// TASK-657: close the window now («Выключить раньше»).
+    /// TASK-657: close the window now ("Turn off now").
     StopVisible,
     /// TASK-402: this node's full profile photo (JPEG or WebP, at most
     /// `min_lxmf::MAX_PHOTO_BYTES`), or `None` when the person removed it.

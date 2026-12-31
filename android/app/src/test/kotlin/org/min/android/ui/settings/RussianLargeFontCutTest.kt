@@ -31,9 +31,9 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * TASK-453 AC#2, in Russian (2026-10-26, emulator, 360 dp, font 1.3): the
- * upload strip of «Data and storage» clipped «Кроме BLE» and «По кнопке», the
- * size strip clipped «256 МБ», a privacy title ended in «сооб…», and the
- * header of «Recovery and backup» in «резервн…». The texts are the app's own
+ * upload strip of "Data and storage" clipped two of its choices, the size strip
+ * clipped "256 MB", and a privacy title and the header of "Recovery and
+ * backup" ended inside a word. The texts are the app's own
  * Russian strings. TASK-674: the upload mode and the sizes are a list of
  * choices in a sheet now, the theme a strip; the same question is asked of
  * them.

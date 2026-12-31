@@ -7,7 +7,7 @@ import org.junit.Test
 /**
  * TASK-415, the emulator run of 2026-10-21: a voice note's line in the chat
  * list was its file name, "📎 voice_….ogg". It reads as Telegram's does:
- * "🎤 Голосовое сообщение", by the sender's mark, whatever the file is called.
+ * "🎤 Voice message", by the sender's mark, whatever the file is called.
  */
 class ChatPreviewTextTest {
 

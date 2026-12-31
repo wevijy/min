@@ -60,7 +60,7 @@ internal fun MessageActionSheet(
     onDelete: (() -> Unit)?,
     onForward: (() -> Unit)?,
     onCopy: (() -> Unit)? = null,
-    /** TASK-691: «Подробнее о сообщении»; `null` hides the item. */
+    /** TASK-691: "Message details"; `null` hides the item. */
     onDetails: (() -> Unit)? = null,
     // TASK-658: the chat dims around the lifted bubble itself; the sheet adds no scrim.
     chatDims: Boolean = false,

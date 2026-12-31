@@ -59,8 +59,8 @@ data class PhotoFraming(val quarterTurns: Int, val square: CropSquare)
 /**
  * TASK-402 (design round 3, screen 1): after the system picker, Min's own
  * crop screen. A circle over the picture, moved and zoomed with the fingers,
- * a quarter turn, «Отмена» and «Готово». Dark in both themes, as the photo
- * viewer: a picture is judged on black. «Готово» hands back the framing; the
+ * a quarter turn, "Cancel" and "Done". Dark in both themes, as the photo
+ * viewer: a picture is judged on black. "Done" hands back the framing; the
  * caller cuts one square from it for both the micro-avatar and the full photo.
  */
 @Composable

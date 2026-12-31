@@ -29,10 +29,10 @@ import uniffi.min_ffi.MsgStatus as FfiMsgStatus
 
 /**
  * TASK-711: the reason in the node's `Failed` receipt reached no one — the
- * receipt handler kept only the FAILED mark, and the person saw «Не
- * доставлено» with no word of why. The reason now lands on the bubble's
+ * receipt handler kept only the FAILED mark, and the person saw "Not
+ * delivered" with no word of why. The reason now lands on the bubble's
  * model ([NodeStateReducer.applyReceipt], the call the ViewModel makes) and
- * is shown in words, in the bubble and in «Подробнее о сообщении».
+ * is shown in words, in the bubble and in "Message details".
  *
  * TASK-728: the node names the reason ([SendFailReason]) instead of sending
  * text, and a buried send keeps it in the history across a restart.

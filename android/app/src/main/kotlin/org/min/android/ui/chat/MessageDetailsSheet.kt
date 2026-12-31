@@ -58,7 +58,7 @@ internal fun statusWords(status: MsgStatus, read: Boolean): Int = when {
     else -> R.string.msg_status_delivered
 }
 
-/** The short words a waiting bubble says before its age ("Ждёт адресата · 2 ч"). */
+/** The short words a waiting bubble says before its age ("Waiting for them · 2 h"). */
 @StringRes
 internal fun waitWords(status: MsgStatus): Int = when (status) {
     MsgStatus.STORED_ON_NODE -> R.string.msg_status_on_node_short
@@ -78,8 +78,8 @@ internal fun nextWords(status: MsgStatus, read: Boolean): Int = when {
 }
 
 /**
- * TASK-691 §5 (decisions 2026-12-12 and 2026-12-13): «Подробнее о
- * сообщении». The bubble keeps three marks — on its way, delivered, not
+ * TASK-691 §5 (decisions 2026-12-12 and 2026-12-13): "Message
+ * details". The bubble keeps three marks — on its way, delivered, not
  * delivered — and the seven states live here, with what the phone knows
  * honestly: when it was sent, to whom, where it is now and what comes next.
  * The phone keeps no history of the steps (`ChatMsg.readAtMs` is the only

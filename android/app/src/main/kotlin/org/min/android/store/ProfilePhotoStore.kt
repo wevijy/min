@@ -13,7 +13,7 @@ import timber.log.Timber
  * TASK-402: the full profile photo of an identity, kept on this phone.
  *
  * Not in the prefs: 16 KB per photo would bloat the prefs file that every
- * start reads whole (design round 3, §402 «Хранение»). One file per
+ * start reads whole (design round 3, §402, storage). One file per
  * identity in the app's private files, `files/profile_photo/<tag>`, its
  * body sealed by the same Keystore AES-256-GCM as the profile ([ValueSealer],
  * SEC-1c) over the base64 of the photo. The file name is the profile's tag

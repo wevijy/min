@@ -322,7 +322,7 @@ private fun WallpaperSwatch(wallpaper: ChatWallpaper) {
 
 private val WallpaperSwatchSize = 22.dp
 
-/** «Тёплые, Сеть», «Тёплые», «Сеть» or «Нет»: what the wallpaper row says it is. */
+/** "Warm, Mesh", "Warm", "Mesh" or "None": what the wallpaper row says it is. */
 @Composable
 private fun wallpaperName(color: Int, pattern: Int): String {
     val colorName = wallpaperColorNames().getOrNull(color).takeIf { color > 0 }
@@ -488,8 +488,8 @@ private val PictureBadgeGlyph = 14.dp
 
 /**
  * TASK-814: [content]'s items in equal columns, as many to a line as leave
- * each its longest word ([columnsThatFit]); with three to a line «Прохладные»
- * broke inside the word at font 1.3 on a 360 dp phone. TASK-815: never more
+ * each its longest word ([columnsThatFit]); with three to a line the
+ * Russian for "Cool" broke inside the word at font 1.3 on a 360 dp phone. TASK-815: never more
  * than [maxPerLine] (the six wallpaper patterns stand three to a line).
  */
 @Composable
@@ -563,7 +563,7 @@ internal fun AccentRow(selected: Int, onSelect: (Int) -> Unit, modifier: Modifie
     val swatches = if (dark) AccentChoicesDark else AccentChoicesLight
     val checkTint = if (dark) PalADarkPrimaryFg else PalALightPrimaryFg
     // TASK-814: on a 360 dp phone the four 48 dp swatches left the weighted
-    // title less than its first word («Основно|й цвет»). The title (with its
+    // title less than its first word in Russian. The title (with its
     // icon) stands beside the swatches while it fits on one line, else above
     // them; the swatches keep to the end of the row either way.
     TitleBesideOrAbove(
@@ -672,8 +672,8 @@ internal fun SegmentRow(
  * TASK-190: segments are radio buttons; the inset lives inside each one, so
  * the touch target spans the full 48 dp height of the strip. TASK-674: the
  * strip spans its row. While every label fits on one line, each segment gets
- * its label's width plus an equal part of what is left (so «Как в телефоне»
- * stays one line beside «Тёмная»); when they do not fit, each first gets
+ * its label's width plus an equal part of what is left (so "As on the
+ * phone" stays one line beside "Dark"); when they do not fit, each first gets
  * room for its longest word and the rest goes where the lines are longest,
  * so a label wraps between words, not inside one. All take the height of
  * the tallest, so the selection reads the same in each. When not even the
@@ -706,7 +706,7 @@ private fun SegmentStrip(
                         .clip(MinShapes.segmentButton)
                         .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
                         .heightIn(min = SegmentInner)
-                        // TASK-675 (2): with 12 dp a side «Как в телефоне» broke
+                        // TASK-675 (2): with 12 dp a side "As on the phone" in Russian broke
                         // into two lines on a 411 dp phone at font 1.0.
                         .padding(horizontal = MinSpacing.s8),
                     contentAlignment = Alignment.Center,

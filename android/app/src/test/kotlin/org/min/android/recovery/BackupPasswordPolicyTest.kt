@@ -67,7 +67,7 @@ class BackupPasswordPolicyTest {
 
     /**
      * `BACKUP-PASS-NO-DICTIONARY-CHECK`: a common word padded with digits
-     * and symbols up to the floor is refused. The Cyrillic literal "Пароль123!" below is
+     * and symbols up to the floor is refused. The Cyrillic literal below is
      * refused by LENGTH (10 < 12), not by the dictionary. The arms mirror
      * Rust's `min_ffi::tests::backup_passphrase_rejects_decorated_common_word`.
      */

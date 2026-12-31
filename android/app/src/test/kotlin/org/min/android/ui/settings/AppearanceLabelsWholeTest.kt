@@ -17,9 +17,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * TASK-814 (decided 2026-12-17): on a 360 dp phone «Appearance» broke
- * «Основно|й цвет» at font 1.0 — the title took what the four 48 dp swatches
- * left — and «Прохладны|е» at 1.3, a third of the row being narrower than
+ * TASK-814 (decided 2026-12-17): on a 360 dp phone "Appearance" in Russian
+ * broke "Main color" inside a word at font 1.0 — the title took what the four 48 dp swatches
+ * left — and "Cool" at 1.3, a third of the row being narrower than
  * the word. Every label of the screen stays whole at 1.0, 1.3 and 2.0.
  */
 @RunWith(ParameterizedRobolectricTestRunner::class)
@@ -38,7 +38,7 @@ class AppearanceLabelsWholeTest(private val fontScale: Float) {
         val app = RuntimeEnvironment.getApplication()
         // TASK-815: the theme cards stand where the wallpaper strip stood; the wallpapers moved a step down.
         listOf(R.string.iface_accent, R.string.iface_wallpaper).map { app.getString(it) }.forEach { compose.assertWholeText(it) }
-        // «Как в телефоне» is the language row's value too; each card's own label is the one read.
+        // "As on the phone" is the language row's value too; each card's own label is the one read.
         val themes = mapOf(
             ThemeMode.SYSTEM to R.string.iface_theme_system,
             ThemeMode.LIGHT to R.string.iface_theme_light,

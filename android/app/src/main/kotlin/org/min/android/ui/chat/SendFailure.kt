@@ -9,7 +9,7 @@ import uniffi.min_ffi.SendFailReason
  * TASK-711: why the node gave up on one of our 1:1 sends, as a person reads
  * it. TASK-728: the node names the reason ([SendFailReason], one list, owned
  * by `min-node`) and the app only gives the words here; the bubble and
- * «Подробнее о сообщении» show [words].
+ * "Message details" show [words].
  */
 enum class SendFailure(@StringRes val words: Int) {
     NO_PATH(R.string.send_failure_no_path),

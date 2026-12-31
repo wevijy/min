@@ -25,10 +25,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
 /**
- * TASK-729, decision of 2026-12-14 («верни»): after TASK-710 a
+ * TASK-729, decision of 2026-12-14 (bring it back): after TASK-710 a
  * downloaded picture file opens in the in-app viewer, and the file tile's
- * «Открыть» was gone with the tile. The viewer of a picture file now offers
- * «Открыть в другом приложении» in its top panel, the tile's own way out
+ * "Open" was gone with the tile. The viewer of a picture file now offers
+ * "Open in another app" in its top panel, the tile's own way out
  * ([FileRefActions.open], `ACTION_VIEW` of the file); an inline picture has
  * no file to hand over and no such action.
  */

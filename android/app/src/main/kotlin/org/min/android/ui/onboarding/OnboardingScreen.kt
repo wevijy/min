@@ -76,7 +76,7 @@ internal object OnboardingStep {
     const val NAME = 0
     const val PHRASE = 1
 
-    /** TASK-690: «Связь рядом»; the number of TASK-435's relay step it replaced. */
+    /** TASK-690: the "Min links phones directly" screen; the number of TASK-435's relay step it replaced. */
     const val CONNECT = 2
 
     /** TASK-561: three words of the phrase asked back. */

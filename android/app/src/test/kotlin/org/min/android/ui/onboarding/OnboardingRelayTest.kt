@@ -31,7 +31,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * TASK-690: screen 2 «Связь рядом» took TASK-435's "You help the network".
+ * TASK-690: screen 2, "Min links phones directly", took TASK-435's "You help the network".
  * The statement stays (decided 2026-12-07: relay has no opt-out, only limits
  * in Settings → Network), one button goes on, and the system questions it
  * announces follow `MainActivity`'s start chain in its order.

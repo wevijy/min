@@ -849,6 +849,8 @@
     <string name="intro_qr_corrupt">The code was read with an error — starting over</string>
     <string name="image_send_undecodable">This is not an image — nothing to send.</string>
     <string name="image_send_original_over_limit">The original is over the file send limit (Settings → Data and storage). Nothing was sent: choose normal quality.</string>
+    <!-- LICENSE-ATTRIBUTION-IN-APP: BSD-3 asks for the copyright in what is
+         distributed, and that is the APK: a NOTICE in the repository is not enough. -->
     <string name="about_license_title">Licenses</string>
     <string name="about_license_sub">Libraries inside Min</string>
     <string name="licenses_intro">Min is distributed under the Apache 2.0 license. Below is everything built into the app; tap a row to read its license.</string>
@@ -860,11 +862,13 @@
     <string name="licenses_error">Could not read the list of licenses. Close this screen and open it again.</string>
     <string name="licenses_group_header" translatable="false">%1$s · %2$d</string>
     <string name="licenses_row_sub" translatable="false">%1$s · %2$s</string>
+    <!-- UI-HARDCODED-RU-STRINGS: this screen spoke Russian in every locale. -->
     <string name="verify_loading">Loading…</string>
     <string name="verify_bad_hash">— couldn\'t get the number —</string>
     <string name="verify_scan">Scan their QR</string>
     <string name="verify_peer_address">Contact\'s address</string>
     <string name="msg_status_stored_on_node">On a node, not picked up yet</string>
+    <!-- ONBOARD-PQ-BOUND-NOT-IN-UI: the state of the acquaintance, not of the link. -->
     <string name="pq_core_only">Waiting for your contact\'s key: it arrives when you are both online</string>
     <string name="pq_unknown">Waiting for them to come online</string>
     <string name="pq_card_taken">Needs a new card</string>
@@ -1543,7 +1547,7 @@
     <string name="nodes_heard_remove_body">If Min finds it on the network again, it comes back.</string>
     <string name="nodes_heard_remove_body_mail">It will no longer keep your messages. If Min finds it on the network again, it comes back to the list.</string>
     <string name="nodes_heard_remove_confirm">Take off</string>
-    <!-- TASK-657: «Быть видимым» on Nearby. -->
+    <!-- TASK-657: "Be visible" on Nearby. -->
     <string name="visible_title">Be visible</string>
     <string name="visible_hint">For 10 minutes, people nearby on Bluetooth and Wi-Fi see a code, not your name.</string>
     <string name="visible_start">Be visible · 10 min</string>

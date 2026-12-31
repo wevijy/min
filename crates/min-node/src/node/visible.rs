@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-657: «Быть видимым» — a window in which the direct neighbours of a
+//! TASK-657: "Be visible" — a window in which the direct neighbours of a
 //! person see that someone next to them can be met, by a short code and
 //! nothing else (decisions 2026-12-16, variant A of researcher BD).
 //!
@@ -32,8 +32,8 @@
 //! (`NodeEnds` in `recv.rs`).
 //!
 //! Step 1 (this module): the window, the beacon, the doors. The request a
-//! neighbour sends over the Link («Хотят добавиться», TASK-581) and the
-//! six-digit check at «Принять» are the next step; until then the upgrade
+//! neighbour sends over the Link ("Want to add you", TASK-581) and the
+//! six-digit check at "Accept" are the next step; until then the upgrade
 //! of a Link to the temporary address is refused, so the node's own
 //! identity never signs on it.
 

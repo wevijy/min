@@ -1444,7 +1444,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** TASK-657: close the visible window now («Выключить раньше»). */
+    /** TASK-657: close the visible window now ("Turn off now"). */
     fun stopVisible() {
         _state.update { it.copy(visible = null) }
         viewModelScope.launch(Dispatchers.IO) {
@@ -1467,7 +1467,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     fun showError(@StringRes error: Int) = _state.update { it.copy(error = error) }
 
     private companion object {
-        /** TASK-657: the window «Быть видимым» opens by default (decided 2026-12-16). */
+        /** TASK-657: the window "Be visible" opens by default (decided 2026-12-16). */
         const val VISIBLE_DEFAULT_MINUTES = 10
 
         /**

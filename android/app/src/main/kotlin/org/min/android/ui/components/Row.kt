@@ -27,7 +27,7 @@ const val FOREIGN_NAME_MAX_LINES = 2
  *
  * TASK-453: the title and the subtitle wrap, as in the system settings — a
  * cut explanation left a setting unreadable, and a two-line cap still cut a
- * Russian title at font 1.3 («Просить не пересылать мои сооб…»). A row
+ * Russian title inside its last word at font 1.3. A row
  * whose subtitle is one line by meaning (an address, a hash) passes
  * [subtitleMaxLines] = 1 itself, and a row titled by a name someone else
  * chose (a contact, a channel, a node) passes [FOREIGN_NAME_MAX_LINES], so a long

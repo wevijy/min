@@ -98,7 +98,7 @@ private fun WallpaperPicker(color: Int, pattern: Int, onColor: (Int) -> Unit, on
     }
 }
 
-/** The colour names in the store's order: «Нет», then the five fills of `ChatWallpaperLight`/`Dark`. */
+/** The colour names in the store's order: "None", then the five fills of `ChatWallpaperLight`/`Dark`. */
 @Composable
 internal fun wallpaperColorNames(): List<String> = listOf(
     stringResource(R.string.iface_wallpaper_none),
@@ -126,7 +126,7 @@ internal fun wallpaperPatternNames(): List<String> = WallpaperPattern.entries.ma
 
 /**
  * The colours as round swatches, each a radio button named for a screen
- * reader; «Нет» shows the page with a struck circle. The picked one is
+ * reader; "None" shows the page with a struck circle. The picked one is
  * ringed in the accent and checked.
  */
 @Composable

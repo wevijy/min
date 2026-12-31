@@ -16,9 +16,9 @@ enum class ArrivalVia { BLUETOOTH, WIFI, INTERNET }
  * TASK-812 (decided 2026-12-16): how an incoming message reached this phone —
  * the interface and how many relays it went through ([hops] `0` = straight
  * from the sender's phone). Kept on the phone only, sealed at rest by the
- * core; «Сведения о сообщении» says it to everyone, not only in a debug
+ * core; "Message details" says it to everyone, not only in a debug
  * build. [mailNode]: a mail (storage) node handed it over, so [hops] count
- * to that node and the line says «с почтового узла» instead.
+ * to that node and the line says "from the node that kept it" instead.
  */
 @Immutable
 data class MsgArrival(val via: ArrivalVia, val hops: Int, val mailNode: Boolean = false)
@@ -34,7 +34,7 @@ internal fun MessageArrival.toUi(): MsgArrival = MsgArrival(
     mailNode = mailNode,
 )
 
-/** «Wi-Fi, 1 пересылка», «Bluetooth, напрямую», «Интернет, с узла, где оно ждало». */
+/** "Wi-Fi, 1 relay", "Bluetooth, directly", "Internet, from the node that kept it". */
 @Composable
 internal fun arrivalText(arrival: MsgArrival): String {
     val via = stringResource(

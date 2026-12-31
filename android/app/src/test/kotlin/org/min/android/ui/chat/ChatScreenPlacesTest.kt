@@ -33,7 +33,7 @@ class ChatScreenPlacesTest {
         /** Elements the redesign added; each is named by the decision that asks for it. */
         val NEW = setOf(
             "WAIT_WORDS", // 2026-12-12: words and age on the last undelivered
-            "DETAILS", // 2026-12-12 q.17, 2026-12-13: «Подробнее о сообщении»
+            "DETAILS", // 2026-12-12 q.17, 2026-12-13: "Message details"
             "DETAILS_SENT_AT",
             "DETAILS_NEXT",
             "PHOTO", // §4: the preview shows the picture
@@ -41,12 +41,12 @@ class ChatScreenPlacesTest {
             "PHOTO_ORIGINAL_NOTE", // TASK-716: the original goes as is, with the place it was taken
             "PHOTO_CLEAN_LOCATION", // TASK-715: the switch that removes the place at the original
             "FAILED_REASON", // TASK-711: why the last undelivered was not delivered
-            "DETAILS_REASON", // TASK-711: the same in «Подробнее о сообщении»
+            "DETAILS_REASON", // TASK-711: the same in "Message details"
             "FILE_PICTURE", // TASK-710: a picture sent as a file, drawn as a picture
             "DETAILS_ARRIVAL", // TASK-812: how an incoming message came
             "CLOCK_OFF", // TASK-871: the two phones' clocks differ
             "NO_PAIR", // TASK-909: no pair with this contact, exchange cards
-            "ATTACHMENT_FREED", // TASK-855: an attachment freed from «Данные и память»
+            "ATTACHMENT_FREED", // TASK-855: an attachment freed from "Data and storage"
         )
     }
 
@@ -111,7 +111,7 @@ class ChatScreenPlacesTest {
         Old(DIALOG, "«Отправить ужатое»", "PHOTO_SEND", ChatPlace.PHOTO_PREVIEW),
         Old(DIALOG, "«Отправить оригинал»", "PHOTO_ORIGINAL", ChatPlace.PHOTO_PREVIEW),
         Old(DIALOG, "the draft as caption, unseen", "PHOTO_CAPTION", ChatPlace.PHOTO_PREVIEW),
-        // TASK-729: a picture file is a picture since TASK-710; its tile's «Открыть» lives in the viewer.
+        // TASK-729: a picture file is a picture since TASK-710; its tile's "Open" lives in the viewer.
         Old(TILE, "«Открыть» of a picture file", "VIEWER_OPEN_OUTSIDE", ChatPlace.VIEWER),
     )
 

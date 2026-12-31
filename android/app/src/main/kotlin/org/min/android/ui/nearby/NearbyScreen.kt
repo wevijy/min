@@ -114,7 +114,7 @@ fun NearbyScreen(
                     onAddContact = addContact,
                     requests = {
                         NearbyTopSections(
-                            // TASK-657: «Быть видимым» above the requests a window may bring.
+                            // TASK-657: "Be visible" above the requests a window may bring.
                             visible = {
                                 VisibleSection(
                                     own = ui.visible,
@@ -163,13 +163,13 @@ fun NearbyScreen(
 }
 
 /**
- * TASK-657, decision 2026-12-18: «Быть видимым» is frozen until after
+ * TASK-657, decision 2026-12-18: "Be visible" is frozen until after
  * the release and hidden from Nearby; its code and tests stay. Flip to bring
  * the card back.
  */
 internal const val VISIBLE_ON_NEARBY = false
 
-/** The sections above the contact list on Nearby: «Быть видимым» (while [showVisible]), then the requests. */
+/** The sections above the contact list on Nearby: "Be visible" (while [showVisible]), then the requests. */
 @Composable
 internal fun NearbyTopSections(
     visible: @Composable () -> Unit,

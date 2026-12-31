@@ -535,7 +535,7 @@ impl NodeApi {
         running.send_command(CoreCommand::OwnClockSet { by_secs })
     }
 
-    /// TASK-657: «Быть видимым»: open a window of `minutes` (1 to 60) in
+    /// TASK-657: "Be visible": open a window of `minutes` (1 to 60) in
     /// which the direct neighbours see a short code; the core answers with
     /// `NodeEvent::VisibleWindow`. Needs the running node.
     pub async fn be_visible(&self, minutes: u32) -> Result<(), FfiError> {

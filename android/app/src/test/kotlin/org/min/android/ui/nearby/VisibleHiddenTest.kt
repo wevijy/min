@@ -14,7 +14,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
 /**
- * TASK-657, decision 2026-12-18: «Быть видимым» is frozen until after
+ * TASK-657, decision 2026-12-18: "Be visible" is frozen until after
  * the release — Nearby does not show it, and the requests stay. The probe is
  * the card's own button text; the control arm shows it with the flag on, so
  * a zero means hidden, not a probe that sees nothing.
@@ -43,7 +43,7 @@ class VisibleHiddenTest {
     fun be_visible_is_not_shown_on_nearby() {
         show()
         rule.waitForIdle()
-        assertEquals("«Быть видимым» is hidden until after the release", 0, count(ctx.getString(R.string.visible_start)))
+        assertEquals("the window is hidden until after the release", 0, count(ctx.getString(R.string.visible_start)))
         assertEquals("the requests stay", 1, count("requests"))
     }
 

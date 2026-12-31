@@ -2586,7 +2586,7 @@ mod tests {
         assert_eq!(uri, "min://node?h=203.0.113.7&p=443");
     }
 
-    /// Non-ASCII label (Cyrillic, plan §3.8.1 example "Коля") — percent-encoded
+    /// Non-ASCII label (a Cyrillic name, the example of plan §3.8.1) — percent-encoded
     /// UTF-8 bytes, symmetric to `URLDecoder.decode(_, "UTF-8")` on the receiver.
     #[test]
     fn node_link_percent_encodes_non_ascii_label() {

@@ -150,7 +150,7 @@ fun Bubble(
     // TASK-667: where the quote's thumbnail comes from; `null` = icons only.
     quoteThumbs: QuoteThumbs? = null,
     // TASK-691: this is the last of one's own still on its way; its status
-    // says in words how long it waits ("Ждёт адресата · 2 ч"). TASK-711: or
+    // says in words how long it waits ("Waiting for them · 2 h"). TASK-711: or
     // the last of one's own not delivered; it says why, when the node named it.
     wordsShown: Boolean = false,
     // TASK-691: the peer "Message details" speaks of; `null` offers no details.

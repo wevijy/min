@@ -116,7 +116,7 @@ class OnboardingPlacesTest {
     /**
      * Elements that are not a line of the table: what the redesign added.
      * RESTORE_* — TASK-804's explainer before the file manager (decided 2026-12-16);
-     * the internet choice of form «Б» left with TASK-804 until TASK-659.
+     * the internet choice of the second form left with TASK-804 until TASK-659.
      * NAME_REFUSED — why the core refuses the typed name (TASK-731).
      */
     private val NEW = setOf(

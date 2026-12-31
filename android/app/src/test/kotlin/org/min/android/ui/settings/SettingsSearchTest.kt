@@ -71,7 +71,7 @@ class SettingsSearchTest {
         val cases = listOf(
             Triple("ru", "бэкап", Setting.BACKUP_ENTRY),
             Triple("ru", "пароль", Setting.APP_LOCK),
-            Triple("ru", "темн", Setting.THEME), // «тёмная», «ё» or not
+            Triple("ru", "темн", Setting.THEME), // "dark", with the dots over the letter or not
             Triple("ru", "шрифт", Setting.TEXT_SIZE),
             Triple("en", "dark", Setting.THEME),
             Triple("en", "fingerprint", Setting.APP_LOCK),

@@ -521,7 +521,7 @@ pub fn boot_own_prekeys(store: &min_store::Store, now_secs: u64) -> (OfflinePrek
     (own, unsaved)
 }
 
-/// TASK-170 step 4г (§7.3 "dead SPK"): slots that live in memory only — a
+/// TASK-170 step 4d (§7.3 "dead SPK"): slots that live in memory only — a
 /// fresh epoch issued while the store was locked — go to the sidecar once it
 /// is writable, laid over whatever the sidecar holds
 /// ([`OfflinePrekeyStore::laid_over`]) rather than replacing it, since
@@ -585,7 +585,7 @@ pub fn settle_own_prekeys(
 /// node can still open it — the private half is in RAM, independent of the
 /// DEK. The cost is silent: forward secrecy stops advancing for as long as
 /// the device stays locked, resuming on unlock (the node loop runs this on
-/// `DekUnlock`, step 4г, as well as on boot and tick). This
+/// `DekUnlock`, step 4d, as well as on boot and tick). This
 /// is the considered choice, not a gap — an enforced expiry would trade a
 /// benign FS pause for actual delivery failures, the same regression already
 /// rejected once for `ONBOARD-1-NFC` (`PREKEY-ROTATION`: "a cutoff today

@@ -854,7 +854,7 @@ fn boot_rotates_an_overdue_sidecar_and_persists_it() {
     let _ = std::fs::remove_file(&sidecar);
 }
 
-/// Step 4г (§3.0, arm (м″)): the owner's clock went back — the sidecar's
+/// Step 4d (§3.0): the owner's clock went back — the sidecar's
 /// current epoch was issued more than the skew ahead of `now`. Boot issues
 /// a fresh epoch at once and persists it, rather than waiting out the
 /// drift; the old slot stays, it opens until its own `accept_until`.
@@ -890,7 +890,7 @@ fn boot_reissues_an_epoch_from_the_future_and_persists_it() {
     let _ = std::fs::remove_file(&sidecar);
 }
 
-/// Step 4г (§7.3 "dead SPK"): a node booted locked issues a fresh epoch
+/// Step 4d (§7.3 "dead SPK"): a node booted locked issues a fresh epoch
 /// in memory and says so; on unlock the epoch is laid over the slots the
 /// sidecar already held and persisted, so the slots handed out before
 /// and the one handed out while locked all open after a restart.

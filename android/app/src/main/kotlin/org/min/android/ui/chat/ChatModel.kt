@@ -137,8 +137,8 @@ data class ChatMsg(
     // (past the receive cap, or malformed). NodeEvent::LxmfReceived only:
     // the history does not keep it, so a reread row comes with 0.
     val attachmentsDropped: Int = 0,
-    // TASK-812: how an incoming message reached this phone, for «Сведения о
-    // сообщении»; null for one's own and when the core does not know it.
+    // TASK-812: how an incoming message reached this phone, for
+    // "Message details"; null for one's own and when the core does not know it.
     val arrival: MsgArrival? = null,
     // TASK-892: this very message has a time it is erased at, whatever the
     // chat's timer says now. The Bubble draws the clock mark by it.

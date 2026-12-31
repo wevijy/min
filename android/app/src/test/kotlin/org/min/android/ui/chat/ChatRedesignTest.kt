@@ -128,7 +128,7 @@ class ChatRedesignTest {
 
     /**
      * Found on the emulator: right after a card import the header read
-     * "на связи 1 мин назад" of a peer never heard — the import stamps the
+     * "online 1 min ago" of a peer never heard — the import stamps the
      * peer's row. A time at or before the import is the card's.
      */
     @Test

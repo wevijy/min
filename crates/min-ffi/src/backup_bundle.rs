@@ -59,7 +59,7 @@ pub(super) const BACKUP_PASS_COMMON_ROOTS: &[&str] = &[
     "superman",
     "trustno",
     // Russian words as they are typed on a Latin keyboard: the layout form
-    // (`gfhjkm` is `пароль` typed with the Russian layout off; letters only,
+    // (`gfhjkm` is the Russian for `password`, the layout left on Latin; letters only,
     // so `k.,jdm` becomes `kjdm`) and the transliteration. The Cyrillic
     // keyboard rows map onto `qwerty`, `qwertyuiop` and `asdfghjkl` above.
     // No double quotes in comments here: the JVM parity test reads them.

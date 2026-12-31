@@ -11,7 +11,7 @@
     <string name="onb_name_hint">Так вас увидят ваши контакты</string>
     <string name="onb_gen_keys">Создаём ваши ключи…</string>
     <string name="onb_err_create">Не удалось создать аккаунт. Попробуйте ещё раз.</string>
-    <!-- IDEXPORT base-3 M4: обязательный показ backup-фразы при создании -->
+    <!-- IDEXPORT base-3 M4: mandatory backup-phrase display on create -->
     <string name="onb_backup_title">Ваша фраза восстановления</string>
     <string name="onb_backup_hint">Запишите слова по порядку на бумаге и храните в надёжном месте. Чтобы вернуть аккаунт на новом телефоне, понадобятся эта фраза, пароль и файл копии. Пароль и копию можно сделать позже: Настройки → Аккаунт.</string>
     <string name="onb_backup_saved">Фраза записана</string>
@@ -34,7 +34,7 @@
     <string name="onb_phrase_show">Показать</string>
     <string name="onb_phrase_hide">Скрыть</string>
     <string name="onb_phrase_hidden">Фраза скрыта. Нажмите «Показать», чтобы увидеть слова.</string>
-    <!-- SEC-17 UI: opt-in 24-слов high-security identity -->
+    <!-- SEC-17 UI: opt-in 24-word high-security identity -->
 
     <!-- identity -->
     <string name="id_title">Аккаунт</string>
@@ -52,12 +52,12 @@
     <string name="id_backup_unavailable">Для этого аккаунта фраза восстановления недоступна (создан в старой версии или импортирован).</string>
     <string name="id_backup_locked">Пока приложение заблокировано, фразу не показать. Разблокируйте и попробуйте снова.</string>
     <string name="id_backup_failed">Не удалось показать фразу. Попробуйте ещё раз.</string>
-    <!-- U6 FT-3: gate перед показом backup-фразы при включённом app-lock -->
+    <!-- U6 FT-3: gate before revealing the backup phrase when app-lock is on -->
     <string name="id_gate_title">Подтвердите доступ</string>
     <string name="id_gate_sub">Введите PIN, чтобы показать фразу восстановления</string>
     <string name="id_gate_denied_title">Показ недоступен</string>
     <string name="id_gate_denied_body">PIN сбросили через «Забыли PIN?», и мы не можем убедиться, что это вы. Фразу восстановления больше не показываем — вы записали её, когда создавали аккаунт.</string>
-    <!-- MSGR-PROFILE: локальный профиль (статус/акцент/фото) -->
+    <!-- MSGR-PROFILE: local profile (status / accent / photo) -->
     <string name="profile_status">Статус</string>
     <string name="profile_status_hint">Чем заняты?</string>
     <string name="profile_avatar_color">Цвет аватара</string>
@@ -87,7 +87,7 @@
     <string name="tab_nearby">Контакты</string>
     <string name="tab_settings">Настройки</string>
 
-    <!-- FFI-CONFIG-ERRORS-SWALLOWED: узел стартовал, но не на тех настройках -->
+    <!-- FFI-CONFIG-ERRORS-SWALLOWED: the node started, but not on your settings -->
     <string name="cfg_ignored_title">Настройки сети не применены</string>
     <string name="cfg_ignored_read">Файл настроек не прочитался, и Min работает на настройках по умолчанию. Проверьте их в разделе «Сеть».</string>
     <string name="cfg_ignored_malformed">В файле настроек ошибка, и Min работает на настройках по умолчанию. Проверьте их в разделе «Сеть».</string>
@@ -96,7 +96,7 @@
     <string name="cfg_ignored_detail">Подробности</string>
     <string name="cfg_ignored_dismiss">Скрыть</string>
 
-    <!-- UI-REDESIGN M1: folder-tabs (Список чатов) -->
+    <!-- UI-REDESIGN M1: folder tabs (chat list) -->
     <string name="folder_all">Все</string>
     <string name="folder_direct">Личные</string>
     <string name="folder_groups">Группы</string>
@@ -109,7 +109,7 @@
 
     <!-- settings index -->
     <string name="settings_title">Настройки</string>
-    <!-- TASK-726: поиск по настройкам; search_syn_* — скрытые синонимы строки через запятую -->
+    <!-- TASK-726: settings search; a search_syn_* string is the hidden synonyms of one row, comma-separated -->
     <string name="settings_search_open">Найти в настройках</string>
     <string name="settings_search_placeholder">Поиск в настройках</string>
     <string name="settings_search_hint">Например: тема, пароль, кэш</string>
@@ -185,14 +185,14 @@
     <string name="iface_dark_theme">Тема</string>
     <string name="iface_wallpaper">Обои чата</string>
     <string name="iface_text_size">Размер текста сообщений</string>
-    <!-- IFACE-BACKING: режим темы + пресеты обоев -->
+    <!-- IFACE-BACKING: theme mode + wallpaper presets -->
     <string name="iface_theme_system">Как в телефоне</string>
     <string name="iface_theme_light">Светлая</string>
     <string name="iface_theme_dark">Тёмная</string>
     <string name="iface_wallpaper_none">Нет</string>
     <string name="iface_wallpaper_warm">Тёплые</string>
     <string name="iface_wallpaper_cool">Прохладные</string>
-    <!-- TASK-815: ещё три цвета обоев, узор отдельно от цвета -->
+    <!-- TASK-815: three more wallpaper colours, a pattern apart from the colour -->
     <string name="iface_wallpaper_green">Зелёные</string>
     <string name="iface_wallpaper_lilac">Сиреневые</string>
     <string name="iface_wallpaper_rose">Розовые</string>
@@ -207,12 +207,12 @@
     <string name="iface_pattern_rhombs">Ромбы</string>
     <string name="iface_pattern_rings">Круги</string>
     <string name="iface_pattern_footer">Узор лёгкий, чтобы сообщения читались.</string>
-    <!-- U6 FT-8: экран «О приложении» -->
+    <!-- U6 FT-8: About screen -->
     <string name="about_title">О приложении</string>
     <string name="about_version">Версия</string>
     <string name="about_build">Сборка</string>
     <string name="about_tagline">Переписка напрямую — даже без интернета</string>
-    <!-- PROD-OBS-CRASH: шаринг crash-лога -->
+    <!-- PROD-OBS-CRASH: crash-log sharing -->
     <string name="about_share_log">Поделиться диагностикой</string>
     <string name="about_share_log_busy">Собираем диагностику…</string>
     <string name="about_clear_log">Очистить журнал</string>
@@ -239,18 +239,18 @@
     <string name="diag_pair_sent">Запрос отчёта ушёл: %1$s</string>
     <string name="about_journal_title">Журнал для отчётов</string>
     <string name="about_journal_sub">Без имён и текстов, только на телефоне</string>
-    <!-- PROD-OBS-CRASH Part 2: lifetime-счётчики узла -->
+    <!-- PROD-OBS-CRASH Part 2: node lifetime counters -->
     <string name="about_metric_rx">Принято сообщений</string>
     <string name="about_metric_tx">Отправлено</string>
     <string name="about_metric_spooled">Отложено</string>
     <string name="about_metric_dropped">Потеряно событий</string>
     <string name="about_metric_ble_dropped">Потеряно фрагментов Bluetooth</string>
-    <!-- U6 FT-9/FT-10: хабы настроек -->
+    <!-- U6 FT-9/FT-10: settings hubs -->
     <string name="s_privacy">Приватность</string>
     <string name="s_privacy_sub">Блокировка и скриншоты</string>
     <string name="privacy_title">Приватность</string>
-    <!-- SCRSEC-2: A (default ON) — попросить собеседников; B (default OFF) — скрыть свой экран -->
-    <!-- TASK-595: сколько скопированное сообщение, ссылка-контакт или фраза восстановления лежит в буфере обмена -->
+    <!-- SCRSEC-2: A (default ON) — ask peers; B (default OFF) — hide own screen -->
+    <!-- TASK-595: how long a copied message, contact link or recovery phrase stays on the clipboard -->
     <string name="s_clip_clear">Стирать скопированное</string>
     <string name="s_clip_clear_30s">30 с</string>
     <string name="s_clip_clear_1m">1 мин</string>
@@ -258,11 +258,11 @@
     <string name="s_ask_noss_sub">Ваши чаты у них на экране</string>
     <string name="s_scrsec">Скрывать экран от скриншотов</string>
     <string name="s_scrsec_sub">И превью в «Недавних»</string>
-    <!-- TASK-576: ниже Android 13 замок скрывает экран сам (ScreenSecurityPolicy) -->
+    <!-- TASK-576: below Android 13 the lock hides the screen by itself (ScreenSecurityPolicy) -->
     <string name="s_scrsec_lock_sub">Пока стоит блокировка, экран скрыт всегда</string>
     <string name="s_bg_delivery">Получать в фоне</string>
     <string name="s_bg_delivery_sub">Сообщения, которые придут, пока Min свёрнут, хранятся зашифрованными и появятся, когда вы его откроете</string>
-    <!-- MSGR-DELIVERY: исходящая половина фоновой работы + отметки о прочтении. -->
+    <!-- MSGR-DELIVERY: outgoing half of background work + read receipts. -->
     <string name="s_bg_resend">Отправлять в фоне</string>
     <string name="s_bg_resend_sub">Если сообщение ещё не ушло, Min отправит его сам, даже свёрнутый, как только получатель появится в сети</string>
     <string name="s_read_receipts">Отметки о прочтении</string>
@@ -312,7 +312,7 @@
     <string name="svc_notif_idle">Нет связи</string>
     <string name="svc_limit_title">Min остановлен в фоне</string>
     <string name="svc_limit_text">Android разрешает Min работать в фоне через интернет 6 часов в сутки. Откройте Min, чтобы снова получать сообщения.</string>
-    <!-- TASK-805: строка постоянного уведомления -->
+    <!-- TASK-805: the service notification's line -->
     <plurals name="svc_people_nearby">
         <item quantity="one">Рядом %1$d человек</item>
         <item quantity="few">Рядом %1$d человека</item>
@@ -326,11 +326,11 @@
     <string name="perm_notif_rationale">Min всё время работает в фоне, чтобы сообщения приходили сразу. Без этого уведомления Android его остановит.</string>
     <string name="perm_ble_rationale">Bluetooth нужен, чтобы передавать сообщения соседним устройствам без интернета. Min не использует Bluetooth для определения местоположения.</string>
 
-    <!-- MSGR-NOTIFY: пропущенные сообщения (отдельный канал, heads-up) -->
+    <!-- MSGR-NOTIFY: missed messages (separate channel, heads-up) -->
     <string name="msgs_channel">Новые сообщения</string>
-    <!-- MSGR-NOTIFY N3: строка InboxStyle на отправителя — «имя (кол-во)» -->
+    <!-- MSGR-NOTIFY N3: InboxStyle per-sender line — "name (count)" -->
     <string name="msgs_notif_line">%1$s (%2$d)</string>
-    <!-- TASK-428: тексты уведомления по уровню «Приватности»; по умолчанию ничего из сообщения -->
+    <!-- TASK-428: notification texts by the "Privacy" level; nothing of the message by default -->
     <string name="notif_new_message">Новое сообщение</string>
     <string name="notif_new_messages">Новые сообщения: %1$d</string>
     <!-- TASK-531: a notification a dead process left behind: neither who nor what, nor how many -->
@@ -338,29 +338,27 @@
     <!-- TASK-527: a file pulled whole while Min was in the background; never its name -->
     <string name="notif_file_done">Файл скачан</string>
     <string name="notif_files_done">Скачано файлов: %1$d</string>
-    <!-- TASK-428: строка «имя: последнее сообщение» уровня «Имя и текст» -->
+    <!-- TASK-428: "name: last message" line of the name-and-text level -->
     <string name="notif_preview_voice">Голосовое сообщение</string>
     <string name="notif_preview_photo">Фото</string>
-    <!-- TASK-428: «Приватность» → содержимое уведомлений -->
+    <!-- TASK-428: "Privacy" → notification content -->
     <string name="notif_content_label">Что видно в уведомлении</string>
     <string name="notif_content_name">Имя отправителя</string>
     <string name="notif_content_none">Без имени</string>
     <string name="notif_content_lock_note">Включена блокировка приложения: имени в уведомлениях нет, что бы ни было выбрано.</string>
-    <!-- TASK-428: строка «Настроек», пока Min не может показывать уведомления -->
+    <!-- TASK-428: Settings row while Min may not post notifications -->
     <string name="s_notif_off">Уведомления выключены</string>
     <string name="s_notif_off_sub">Новые сообщения придут без звука и значка</string>
 
     <!-- chat -->
     <string name="chat_input">Сообщение</string>
-    <!-- MSGR-TYPING: индикатор «X печатает…» (заменяет conn-статус когда peer активно набирает). -->
+    <!-- MSGR-TYPING: typing indicator (replaces conn-status while peer actively typing). -->
     <string name="chat_typing">печатает…</string>
-    <!-- SCRSEC-2 M3: сервис-строка о скриншоте собеседника -->
+    <!-- SCRSEC-2 M3: service line about the peer's screenshot -->
     <string name="chat_screenshot_taken">%1$s сделал(а) скриншот</string>
     <string name="chat_unverified">не проверено</string>
-    <!-- SEC-15 TOFU: баннер над чатом (неверифицированный контакт) + детект
-         подмены по имени + диалог подтверждения перед 1-й отправкой. S8c: смена
-         ключа = новый dest-hash = новый контакт, поэтому реальная угроза —
-         подмена именем, а не «тот же контакт сменил ключ». -->
+    <!-- SEC-15 TOFU: unverified banner + name-impersonation detect + confirm
+         dialog before first send. -->
     <string name="sec_unverified_banner">Контакт не проверен — проверьте по QR при встрече</string>
     <string name="sec_impersonation_banner">⚠ У вас уже есть контакт с таким именем — возможна подмена. Проверьте по QR</string>
     <string name="sec_send_unverified_title">Контакт не проверен</string>
@@ -368,16 +366,16 @@
     <string name="sec_send_anyway">Отправить</string>
     <string name="sec_verify_now">Проверить</string>
     <string name="chat_empty">Сообщений пока нет</string>
-    <!-- UI-REDESIGN M2: date-pill разделители -->
+    <!-- UI-REDESIGN M2: date-pill separators -->
     <string name="chat_date_today">Сегодня</string>
     <string name="chat_date_yesterday">Вчера</string>
-    <!-- MSGR-BLOCK (mute-only): тоггл в header-меню чата -->
+    <!-- MSGR-BLOCK (mute-only): toggle in chat header menu -->
     <string name="chat_mute_notifs">Без уведомлений</string>
     <string name="qr_image_cd">QR-код</string>
     <string name="close">Закрыть</string>
 
-    <!-- MSGR-EPHEMERAL E1b-UI: исчезающие сообщения (honest copy — не
-         end-to-end enforced: получатель может не удалить) -->
+    <!-- MSGR-EPHEMERAL E1b-UI: disappearing messages (honest copy — not
+         end-to-end enforced: the recipient may not delete) -->
     <string name="chat_ephemeral">Исчезающие сообщения</string>
     <string name="chat_ephemeral_hint">Удаляются на вашем телефоне по таймеру. У контакта копия может остаться.</string>
     <string name="chat_ephemeral_off">Выкл</string>
@@ -387,6 +385,7 @@
     <!-- UX-D-3 (2026-05-28): per-message via-relay icon. -->
     <string name="chat_via_relay">Пришло не напрямую</string>
     <string name="group_msg_not_sent">Не отправлено — нажмите, чтобы повторить</string>
+    <!-- TASK-317: the author of a group message whose dest is not known yet. -->
     <string name="group_author_unknown">Участник группы</string>
     <string name="chat_retry">Отправить снова</string>
     <string name="chat_reply">Ответить</string>
@@ -408,24 +407,25 @@
         <item quantity="many">%1$d непрочитанных</item>
         <item quantity="other">%1$d непрочитанного</item>
     </plurals>
-    <!-- MSGR-DELIVERY: состояния исходящего сообщения (озвучка значка + подпись). -->
+    <!-- MSGR-DELIVERY: outgoing message states (icon description + label). -->
     <string name="msg_status_pending">В пути</string>
     <string name="msg_status_delivered">Доставлено</string>
     <string name="msg_status_read">Прочитано</string>
     <string name="msg_status_failed">Не доставлено</string>
     <string name="msg_status_waiting">Ждёт получателя</string>
     <string name="msg_status_awaiting_transport">Ждёт связи</string>
-    <!-- Закрепление чата вверху ленты (device-local). -->
+    <!-- Pinning a chat to the top of the list (device-local). -->
     <string name="saved_title">Избранное</string>
+    <!-- TASK-572: the chat row of a chat with an unsent draft, before its text. -->
     <string name="chat_draft_prefix">Черновик:</string>
     <string name="saved_open">Избранное</string>
-    <!-- TASK-457: пересылка сообщения в Избранное или контакту. -->
+    <!-- TASK-457: forwarding a message, to Saved or to a contact. -->
     <string name="chat_forward">Переслать</string>
     <string name="forward_title">Переслать в</string>
     <string name="forward_file_not_here">Сначала скачайте файл, чтобы переслать его</string>
     <string name="forward_failed">Не удалось переслать сообщение</string>
     <string name="forward_done">Переслано</string>
-    <!-- Поиск внутри чата -->
+    <!-- In-chat search -->
     <string name="chat_search_cd">Поиск в чате</string>
     <string name="chat_menu_cd">Меню чата</string>
     <string name="chat_search_hint">Искать в этом чате</string>
@@ -444,17 +444,18 @@
     <string name="chat_rename_dialog_title">Переименовать контакт</string>
     <string name="chat_rename_hint">Имя</string>
     <string name="chat_rename_save">Сохранить</string>
-    <!-- UX-D-slice3: удаление контакта (forget_contact). -->
+    <!-- UX-D-slice3: contact deletion (forget_contact). -->
     <string name="chat_delete_contact">Удалить контакт</string>
     <string name="chat_delete_dialog_title">Удалить контакт?</string>
     <string name="chat_delete_dialog_body">Переписка и все данные «%1$s» будут удалены без возможности восстановления.</string>
     <string name="chat_delete_confirm">Удалить</string>
-    <!-- A-S1-S4b: desync-prompt (сброс рассинхронизованной MLS-сессии). -->
+    <!-- A-S1-S4b: desync prompt (reset a desynchronized MLS session). -->
     <string name="desync_title">Сообщения от «%1$s» не открываются</string>
     <string name="desync_body">Шифрование с «%1$s» разошлось. Сбросьте его — старые сообщения останутся.</string>
     <string name="desync_reset">Сбросить</string>
     <string name="desync_dismiss">Не сейчас</string>
     <string name="chat_image_attachment">Изображение</string>
+    <!-- TASK-671: an animated GIF in a bubble; the badge is the same word in every language. -->
     <string name="chat_gif_attachment">GIF-анимация</string>
     <!-- A-S4d: Secure-session indicator. Tap by gray = init handshake. -->
     <string name="chat_secure_session">Защищённая связь</string>
@@ -477,7 +478,7 @@
     <string name="voice_play">Воспроизвести</string>
     <string name="voice_pause">Пауза</string>
     <string name="voice_failed">Не удаётся воспроизвести. Попросите прислать снова.</string>
-    <!-- TASK-415: пузырь голосового и полоса «сейчас играет». -->
+    <!-- TASK-415: the voice bubble and the "now playing" bar. -->
     <string name="voice_loading">Загрузка… · %1$s</string>
     <string name="voice_loading_cd">Загрузка</string>
     <string name="voice_seek">Позиция в голосовом</string>
@@ -486,18 +487,19 @@
     <string name="voice_now_playing">Сейчас играет</string>
     <string name="voice_now_playing_line">Голосовое · %1$s</string>
     <string name="voice_stop">Остановить</string>
-    <!-- TASK-426: точка на нашем голосовом, которое собеседник ещё не запускал. -->
+    <!-- TASK-426: the dot on our voice note the peer has not started. -->
     <string name="voice_unheard">Не прослушано</string>
-    <!-- TASK-662: скорость голосовых и видео. -->
+    <!-- TASK-662: playback speed of voice notes and videos. -->
     <string name="playback_speed_cd">Скорость воспроизведения %1$s</string>
     <string name="playback_speed_change">Сменить скорость</string>
     <string name="playback_speed_choose">Выбрать скорость</string>
-    <!-- TASK-665: медиасессия и её уведомление — нейтрально намеренно. -->
+    <!-- TASK-665: the media session and its notification. Neutral on purpose:
+         the lock screen, a car and apps with notification access see it. -->
     <string name="voice_session_title">Голосовое сообщение</string>
     <string name="voice_channel">Воспроизведение голосовых</string>
     <string name="voice_open_chat">Открыть чат</string>
-    <!-- MSGR-APPLOCK: экран-замок (honest: PIN — deterrent поверх SEC-1,
-         recovery нет; сброс снимает замок, сообщения целы) -->
+    <!-- MSGR-APPLOCK: lock screen (honest: PIN = deterrent over SEC-1,
+         no recovery; reset removes the lock, messages stay intact) -->
     <string name="applock_enter_pin">Введите PIN</string>
     <string name="applock_wrong_pin">Неверный PIN</string>
     <string name="applock_locked_for">Повторите через %d с</string>
@@ -508,7 +510,7 @@
     <string name="applock_forgot">Забыли PIN?</string>
     <string name="applock_forgot_body">PIN восстановить нельзя. Он закрывает Min от того, кто взял в руки ваш разблокированный телефон. Сброс снимет блокировку, а сообщения сохранятся: они зашифрованы отдельно.\n\nПосле сброса фраза восстановления на этом телефоне больше не показывается: Min не сможет убедиться, что это вы.</string>
     <string name="applock_forgot_confirm">Сбросить PIN</string>
-    <!-- MSGR-APPLOCK A4: настройки + биометрия -->
+    <!-- MSGR-APPLOCK A4: settings + biometrics -->
     <string name="s_applock">Блокировка приложения</string>
     <string name="applock_title">Блокировка приложения</string>
     <string name="applock_enable">Включить блокировку</string>
@@ -539,7 +541,7 @@
     <string name="applock_continue">Далее</string>
 
     <!-- IDEXPORT #1: recovery-password (logout/re-auth; B2 honest copy —
-         забыл пароль = вход невозможен, но сообщения целы) -->
+         forgot password = no way in, but messages stay intact) -->
     <string name="s_recovery">Пароль аккаунта</string>
     <string name="recovery_title">Пароль аккаунта</string>
     <string name="recovery_set">Задать пароль аккаунта</string>
@@ -572,7 +574,7 @@
     <string name="recovery_intro_title">Пароль аккаунта ещё не задан</string>
     <string name="recovery_intro_body">С ним можно выйти из Min на этом телефоне и вернуться позже — переписки сохранятся. Им же запирается резервная копия. Выберите такой, который запомните: сбросить его не сможет никто, даже мы.</string>
 
-    <!-- IDEXPORT #3 — зашифрованный backup -->
+    <!-- IDEXPORT #3 — encrypted backup -->
     <string name="s_backup">Резервная копия</string>
     <string name="s_backup_sub">Файл для переноса аккаунта</string>
     <string name="backup_title">Резервная копия</string>
@@ -625,7 +627,7 @@
     <string name="backup_wipe_confirm">Стереть и восстановить</string>
     <string name="backup_restored">Аккаунт восстановлен</string>
     <string name="backup_restore_fail">Не удалось восстановить из копии. Прежний аккаунт вернулся как был. Проверьте файл и попробуйте ещё раз.</string>
-    <!-- MSGR-CHANNEL/GROUP UI-1: roster список + создание + invite-QR -->
+    <!-- MSGR-CHANNEL/GROUP UI-1: roster list + create + invite-QR -->
     <string name="rosters_title">Каналы</string>
     <string name="rosters_empty">Пока ни одного. Примите приглашение или отсканируйте его QR; свой канал создаётся в «Найти каналы».</string>
     <string name="rosters_role_owner">Владелец</string>
@@ -667,7 +669,7 @@
     <string name="rosters_post_send">Опубликовать</string>
     <string name="rosters_delete_title">Удалить канал?</string>
     <string name="rosters_delete_confirm">Удалить «%1$s»? Все подписчики будут удалены из канала.</string>
-    <!-- ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH: invite pushed straight to a contact -->
+    <!-- ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH: push invite directly to a contact -->
     <string name="rosters_invite_member">Пригласить контакт</string>
     <string name="rosters_invite_member_title">Кого пригласить?</string>
     <string name="rosters_invite_member_empty">Нет доступных контактов</string>
@@ -679,36 +681,36 @@
     <string name="rosters_invite_failed">Приглашение не отправлено. Возможно, контакт не в сети или защищённая связь с ним ещё не установлена — попробуйте позже.</string>
     <string name="rosters_err_member_remove">Не удалось удалить подписчика. Попробуйте ещё раз.</string>
     <string name="rosters_err_member_block">Не удалось изменить блокировку. Попробуйте ещё раз.</string>
-    <!-- GROUP-UNPINNED-WELCOME-JOINS-SILENTLY: приглашение в группу без пина -->
+    <!-- GROUP-UNPINNED-WELCOME-JOINS-SILENTLY: an unpinned group invitation -->
     <string name="group_invite_offered_title">Приглашение в группу от %1$s</string>
     <string name="group_invite_offered_owner_unverified">Владелец не проверен: %1$s</string>
     <string name="group_invite_offered_accept">Вступить</string>
     <string name="group_invite_offered_decline">Отклонить</string>
     <string name="group_invites_refused">Приглашения от новых отправителей не показываются: список полон, отклонено %1$d</string>
     <string name="group_invites_refused_clear">Очистить</string>
-    <!-- MSGR-EDITDEL B5: Edit/Delete UI в чате -->
+    <!-- MSGR-EDITDEL B5: Edit/Delete UI in chat -->
     <string name="chat_edit">Изменить</string>
     <string name="chat_delete">Удалить</string>
     <string name="chat_edit_title">Изменить сообщение</string>
     <string name="chat_edit_save">Сохранить</string>
     <string name="chat_msg_edited">(ред.)</string>
-    <!-- TASK-686: полученное сообщение, которое эта версия не может показать -->
+    <!-- TASK-686: a received message this version cannot show -->
     <string name="chat_msg_needs_newer_app">Обновите Min, чтобы увидеть это сообщение</string>
-    <!-- TASK-700: полученное вложение, которое приложение не смогло принять (слишком большое или повреждено) -->
+    <!-- TASK-700: a received attachment the app could not take (too large or damaged) -->
     <string name="chat_msg_attachment_dropped">Вложение не удалось получить</string>
     <string name="chat_photo_freed">Фото удалено с телефона</string>
     <string name="chat_voice_freed">Голосовое удалено с телефона</string>
-    <!-- TASK-417: удаление сообщения у себя или у всех -->
+    <!-- TASK-417: delete a message, for me or for everyone -->
     <string name="chat_msg_delete_title">Удалить сообщение?</string>
     <string name="chat_msg_delete_warning">«Удалить у всех» попросит Min у контакта тоже стереть сообщение. Это не гарантировано: если оно попало в его резервную копию, после восстановления сообщение вернётся.</string>
     <string name="chat_msg_delete_for_me">Удалить у себя</string>
     <string name="chat_msg_delete_for_everyone">Удалить у всех</string>
-    <!-- MSGR-BLOCK-unblock-ui: Settings entry-point для разблокировки контактов -->
+    <!-- MSGR-BLOCK-unblock-ui: Settings entry-point to unblock contacts -->
     <string name="s_blocked">Заблокированные</string>
     <string name="blocked_title">Заблокированные</string>
     <string name="blocked_empty">Заблокированных контактов нет.</string>
     <string name="blocked_unblock">Разблокировать</string>
-    <!-- GROUP-FS F11: MLS-группы (отдельно от roster) -->
+    <!-- GROUP-FS F11: MLS groups (separate from roster) -->
     <string name="groups_title">Группы</string>
     <string name="groups_empty">Пока ни одной группы. Нажмите +, чтобы создать.</string>
     <string name="groups_create">Создать группу</string>
@@ -773,8 +775,8 @@
     <string name="group_leave_title">Покинуть группу?</string>
     <string name="group_leave_body">Вы покинете «%1$s». Сообщения этой группы будут удалены с этого телефона. Остальные узнают, что вы вышли, но новые сообщения будут уходить и вам, пока владелец не исключит вас из группы.</string>
     <string name="group_leave_confirm">Покинуть</string>
-    <!-- UX-unified: пусто на главной + bottom-sheet нового разговора -->
-    <!-- MSGR-SEARCH: глобальный поиск по сообщениям -->
+    <!-- UX-unified: empty main feed + new-conversation bottom sheet -->
+    <!-- MSGR-SEARCH: global message search -->
     <string name="search_hint">Поиск по сообщениям</string>
     <string name="search_clear">Очистить</string>
     <string name="search_no_results">Ничего не найдено</string>
@@ -795,11 +797,11 @@
     <string name="new_conv_channel_title">Новый канал</string>
     <string name="new_conv_channel_sub">Пишет владелец, подписчики читают</string>
 
-    <!-- ONBOARD-1-NFC: обмен визитками по касанию -->
+    <!-- ONBOARD-1-NFC: tap-to-exchange contact cards -->
     <string name="nfc_service_description">Визитка Min</string>
     <string name="nfc_aid_group_description">Обмен визитками Min, когда телефоны приложены друг к другу</string>
     <string name="nfc_title">Приложить телефоны</string>
-    <!-- TASK-398: обмен в одно касание. -->
+    <!-- TASK-398: the exchange in one tap. -->
     <string name="nfc_ready_title">Приложите телефоны друг к другу</string>
     <string name="nfc_ready_body">Приложите телефоны задними сторонами. Вы оба окажетесь друг у друга в контактах. На втором телефоне тоже должен быть открыт этот экран.</string>
     <string name="nfc_running_title">Держите телефоны рядом</string>
@@ -844,19 +846,18 @@
     <string name="nfc_err_own">Это ваша собственная визитка. Отправьте её другу, а сюда добавьте его визитку.</string>
     <string name="intro_link_blocked">Этот контакт заблокирован. Разблокируйте его в настройках и добавьте визитку ещё раз.</string>
     <string name="nfc_err_export">Не удалось собрать визитку. Перезапустите Min и попробуйте снова.</string>
-    <!-- ONBOARD-1: ссылка-визитка — второй носитель того же материала. -->
+    <!-- ONBOARD-1: the card link — a second carrier for the same material. -->
     <string name="intro_link_confirm">Добавить %1$s в контакты?</string>
     <string name="intro_link_confirm_id">ID %1$s</string>
     <string name="intro_link_confirm_add">Добавить в контакты</string>
     <string name="intro_link_confirmed">%1$s в контактах</string>
-    <!-- Визитка серией QR-кодов: третий носитель, без сети. -->
+    <!-- The card as a loop of QR codes: a third carrier, without a network. -->
     <string name="intro_qr_progress">Собрано %1$d из %2$d</string>
     <string name="intro_qr_corrupt">Код считан с ошибкой — начинаем заново</string>
     <string name="image_send_undecodable">Это не изображение — отправить нечего.</string>
     <string name="image_send_original_over_limit">Оригинал больше лимита отправки файлов (Настройки → Данные и память). Ничего не отправлено: выберите обычное качество.</string>
-    <!-- LICENSE-ATTRIBUTION-IN-APP: BSD-3 требует воспроизводить copyright в
-         дистрибутиве, а раздаём мы APK — NOTICE в репозитории обязательство
-         не закрывает. -->
+    <!-- LICENSE-ATTRIBUTION-IN-APP: BSD-3 asks for the copyright in what is
+         distributed, and that is the APK: a NOTICE in the repository is not enough. -->
     <string name="about_license_title">Лицензии</string>
     <string name="about_license_sub">Библиотеки внутри Min</string>
     <string name="licenses_intro">Min распространяется под лицензией Apache 2.0. Ниже — всё, что встроено в приложение; нажмите на строку, чтобы прочитать лицензию.</string>
@@ -866,21 +867,22 @@
     <string name="licenses_group_maven">Библиотеки Android</string>
     <string name="licenses_source">Источник: %1$s</string>
     <string name="licenses_error">Не удалось прочитать список лицензий. Закройте экран и откройте его снова.</string>
-    <!-- UI-HARDCODED-RU-STRINGS: экран сверки говорил по-русски в любой локали. -->
+    <!-- UI-HARDCODED-RU-STRINGS: this screen spoke Russian in every locale. -->
     <string name="verify_loading">Загрузка…</string>
     <string name="verify_bad_hash">— не удалось получить число —</string>
     <string name="verify_scan">Сканировать QR контакта</string>
     <string name="verify_peer_address">Адрес контакта</string>
     <string name="msg_status_stored_on_node">На узле, получатель ещё не забрал</string>
-    <!-- ONBOARD-PQ-BOUND-NOT-IN-UI: состояние знакомства, а не связи. -->
+    <!-- ONBOARD-PQ-BOUND-NOT-IN-UI: the state of the acquaintance, not of the link. -->
     <string name="pq_core_only">Ждём ключ контакта: он придёт, когда вы оба будете в сети</string>
     <string name="pq_unknown">Ждём, когда появится в сети</string>
     <string name="pq_card_taken">Нужна новая визитка</string>
     <string name="chat_no_pair_note">%1$s получит ваши сообщения, только когда вы обменяетесь визитками.</string>
     <string name="chat_no_pair_action">Обменяться визитками</string>
     <string name="chat_card_taken_note">Визиткой, по которой вы добавили %1$s, уже воспользовался кто-то другой, и ваши сообщения не дойдут. Попросите новую визитку и добавьте её — переписка продолжится здесь.</string>
+    <!-- TASK-871: %1$s is the contact, %2$s a time such as "5 h". -->
     <string name="chat_clock_off_note">Часы на вашем телефоне и у контакта %1$s расходятся на %2$s, поэтому время сообщений показано неверно. Проверьте дату и время на обоих телефонах.</string>
-    <!-- CHANNEL-S4: поиск каналов. -->
+    <!-- CHANNEL-S4: channel discovery. -->
     <string name="channels_find">Найти каналы</string>
     <string name="channels_find_hint">Рядом, из каталога узла или по ссылке</string>
     <string name="channels_show_strangers">Показать незнакомые</string>
@@ -949,7 +951,7 @@
     <string name="err_reaction_failed">Реакция не отправлена.</string>
     <string name="err_reset_session_failed">Защищённую связь не удалось сбросить. Попробуйте ещё раз.</string>
     <string name="err_transfer_stop_failed">Передачу файла не удалось остановить. Попробуйте ещё раз.</string>
-    <!-- TASK-334: файлы ссылкой -->
+    <!-- TASK-334: files sent by reference -->
     <string name="file_download">Скачать · %1$s</string>
     <string name="file_continue">Продолжить · %1$d%%</string>
     <string name="file_progress">%1$d%% · осталось %2$s</string>
@@ -1025,7 +1027,7 @@
     <string name="data_size_gb">%1$d ГБ</string>
     <string name="data_minutes">%1$d мин</string>
     <string name="data_hours">%1$d ч</string>
-    <!-- TASK-338: память, срок хранения, состояния файла, бэкап с файлами -->
+    <!-- TASK-338: storage, keep-files, file bubble states, backup with files -->
     <string name="file_download_again">Скачать снова · %1$s</string>
     <string name="file_dropped_needs_sender">Удалён с телефона; нужен отправитель в сети</string>
     <string name="file_peer_has_it">Скачано получателем</string>
@@ -1042,7 +1044,7 @@
     <string name="data_clear_failed">Место не освобождено: файлы не удалось удалить.</string>
     <string name="data_pinned_sub">Отправленные файлы, которые получатель ещё не скачал. Хранятся, пока не скачает или не выйдет срок</string>
     <string name="data_freed">Освобождено %1$s</string>
-    <!-- TASK-748: копии «Поделиться» и «Сохранить в Загрузки» в Download/Min. -->
+    <!-- TASK-748: the copies "Share" and "Save to Downloads" leave in Download/Min. -->
     <string name="download_copies_title">Копии в «Загрузках»</string>
     <string name="download_copies_none">В Загрузках/Min копий нет</string>
     <plurals name="download_copies_count">
@@ -1091,9 +1093,9 @@
     <string name="backup_with_files_sub">Ещё %1$s к копии</string>
     <string name="backup_with_files_sub_unknown">Без них после восстановления файлы будут удалены с телефона</string>
     <string name="backup_restored_missing">Восстановлено. Файлов не было в копии: %1$d</string>
-    <!-- TASK-676: чаты, контакты и карточка собеседника по новому дизайну. -->
+    <!-- TASK-676: chats, contacts and the contact card redesigned. -->
     <string name="chats_empty_title_direct">Здесь будут ваши чаты</string>
-    <!-- TASK-690/570: на пустых «Чатах» — только «кто-то рядом / никого». -->
+    <!-- TASK-690/570: the empty Chats say only "someone nearby / nobody". -->
     <string name="chats_empty_near">Рядом есть кто-то с Min. Обменяйтесь визитками — кнопка ниже</string>
     <string name="chats_empty_nobody">Рядом пока никого с Min</string>
     <string name="chats_empty_title_all">Здесь будут ваши чаты, группы и каналы</string>
@@ -1149,18 +1151,20 @@
     <string name="ble_gate_btn_settings">Открыть настройки</string>
     <string name="ble_gate_btn_enable">Включить Bluetooth</string>
     <string name="ble_gate_btn_location">Включить местоположение</string>
+    <!-- TASK-454: the search card with the Wi-Fi and Bluetooth pills. -->
     <string name="nearby_ble_reason_no_permission">нет разрешения</string>
     <string name="nearby_ble_reason_off">выключен на телефоне</string>
     <string name="nearby_ble_reason_location_off">выключено местоположение</string>
     <string name="nearby_ble_reason_no_adapter">на телефоне его нет</string>
     <string name="nearby_ble_reason_radio_failed">телефон не дал его запустить</string>
+    <!-- Breaks only before the dot: the state wraps whole, "Bluetooth" / "· not working". -->
     <string name="nearby_pill_on">вкл</string>
     <string name="nearby_pill_off">выкл</string>
     <string name="nearby_pill_down">не работает</string>
     <string name="nearby_hero_open_net">открыть настройки сети</string>
-    <!-- TASK-593: другие устройства Min рядом с телефоном, без имён. -->
+    <!-- TASK-593: other Min devices next to the phone, never listed by name. -->
     <string name="nearby_strangers">Рядом есть другие устройства Min</string>
-    <!-- TASK-581: запросы на переписку, на экране «Контакты». -->
+    <!-- TASK-581: requests for a conversation, on Contacts. -->
     <string name="requests_title">Хотят добавиться · %1$d</string>
     <string name="request_subtitle">Не проверен · пришёл по вашей визитке</string>
     <string name="requests_hint">Пока вы не примете запрос, файлы не скачиваются, а человек не видит, что вы прочитали.</string>
@@ -1191,6 +1195,7 @@
     <string name="card_link_copied">Ссылка скопирована</string>
     <string name="card_send_hint">Друг далеко? Отправьте ему визитку файлом в любом мессенджере.</string>
     <string name="card_send">Отправить визитку</string>
+    <!-- TASK-807: an unused one-time link stops working 7 days after it is made (ONE_TIME_CARD_LIFETIME_MS). -->
     <string name="card_once_note">Файл и ссылка — для одного человека, действуют 7 дней.</string>
     <string name="card_file_message">Это моя визитка в Min. Установите Min и откройте в нём этот файл.</string>
     <string name="card_file_pick">Открыть файл с визиткой</string>
@@ -1206,7 +1211,7 @@
     <string name="card_public_revoke_warn">Новые люди больше не найдут вас по этой ссылке. Все, кто уже добавил вас, останутся в контактах.</string>
     <string name="card_public_revoke_confirm">Отозвать</string>
     <string name="card_public_revoke_failed">Не удалось отозвать ссылку — она ещё работает. Попробуйте снова.</string>
-    <!-- TASK-414: поле для ссылки-визитки друга на «Сканировать». -->
+    <!-- TASK-414: the field for a friend's card link on "Scan". -->
     <string name="card_link_label">Друг прислал визитку ссылкой или файлом?</string>
     <string name="card_link_paste">Вставить</string>
     <string name="card_link_clear_cd">Очистить ссылку</string>
@@ -1247,7 +1252,7 @@
     <string name="card_scan_rejected">Код не прошёл проверку. Отсканируйте его снова или попросите друга показать его заново.</string>
     <string name="card_link_rejected">Визитка не прошла проверку. Попросите друга прислать её заново.</string>
     <string name="onb_restore">У меня уже есть аккаунт</string>
-    <!-- TASK-804: перед выбором файла -->
+    <!-- TASK-804: before the file manager -->
     <string name="onb_restore_title">Восстановить из файла копии</string>
     <string name="onb_restore_file_label">Файл</string>
     <string name="onb_restore_file">min-backup.mbk — его сохраняют в Min на старом телефоне: Настройки → Аккаунт → Резервная копия.</string>
@@ -1423,7 +1428,7 @@
     <string name="nodes_upload_sub">%1$s · узел хранит файл, пока его не скачают</string>
     <string name="iface_text_size_letter">А</string>
     <string name="iface_text_size_footer">Остальной текст — по размеру шрифта телефона.</string>
-    <!-- TASK-644 -->
+    <!-- TASK-644: the system's contrast wish makes the bars' glass solid -->
     <string name="iface_glass_solid_contrast">Стекло выключено: в системе включена повышенная контрастность</string>
     <string name="iface_glass_solid_outline">Стекло выключено: в системе включена обводка текста</string>
     <string name="iface_preview_them">Привет! Ты уже дома?</string>
@@ -1433,16 +1438,16 @@
     <string name="about_counters">Счётчики</string>
     <string name="about_counters_note">Счёт не сбрасывается при перезапуске Min. В двух последних строках норма — ноль.</string>
     <string name="about_report_label">Отчёт об ошибке</string>
-    <!-- TASK-809: постоянный адрес, только для разбора проблем -->
+    <!-- TASK-809: the permanent address, for troubleshooting only -->
     <string name="about_address_label">Постоянный адрес</string>
     <string name="about_address_warning">Этот адрес не меняется, и по нему вас можно узнать в сети. Давайте его только тому, кто помогает разобраться с проблемой; чтобы добавить контакт, покажите визитку.</string>
     <string name="about_address_show">Показать адрес</string>
     <string name="about_address_hide">Скрыть</string>
     <string name="about_journal_info">Ошибки и счётчики, без имён, адресов и текстов сообщений. Остаётся на телефоне, пока вы им не поделитесь, и начинается заново, когда вы его очистите.</string>
-    <!-- TASK-644: только отладочная сборка -->
+    <!-- TASK-644: debug builds only -->
     <string name="about_glass_probe">Стекло без линзы и блика (проверка)</string>
     <string name="about_glass_probe_sub">Отладочная сборка: у панелей остаются размытие и тонировка</string>
-    <!-- TASK-691: редизайн экрана переписки -->
+    <!-- TASK-691: the chat screen redesign -->
     <string name="chat_peer_near">рядом</string>
     <string name="chat_peer_near_via">рядом · %1$s</string>
     <string name="chat_peer_online">в сети</string>
@@ -1457,7 +1462,7 @@
     <string name="msg_details_title">О сообщении</string>
     <string name="msg_details_sent">Отправлено</string>
     <string name="msg_details_to">Кому</string>
-    <!-- TASK-812: сведения о входящем сообщении -->
+    <!-- TASK-812: an incoming message's details -->
     <string name="msg_details_from">От кого</string>
     <string name="msg_details_received">Получено</string>
     <string name="msg_details_came">Как пришло</string>
@@ -1533,7 +1538,7 @@
     <string name="photo_original_cut">Часть фото не очистить, поэтому её отрежем: видео «живого фото» или HDR не уйдут.</string>
     <string name="photo_original_unclean">Из этого фото не убрать метаданные, и так его не отправить. Отправьте как есть или в обычном качестве.</string>
     <string name="photo_original_clean_location">Убрать метаданные</string>
-    <!-- TASK-810: фото, выбранное как «Файл», спрашивает перед отправкой -->
+    <!-- TASK-810: a photo picked as "File" asks before it leaves -->
     <string name="file_send_title">Отправить фото файлом</string>
     <string name="file_send_as_is">Уходит как есть: место съёмки, камера и время остаются, если они есть в фото.</string>
     <string name="file_send_stripped">Место съёмки, камера и время убираются; снимок, видео «живого фото» и HDR остаются. Фото, которое не очистить, не уйдёт.</string>
@@ -1556,7 +1561,7 @@
     <string name="nodes_heard_remove_body">Если Min снова найдёт его в сети, он вернётся.</string>
     <string name="nodes_heard_remove_body_mail">Он больше не будет хранить ваши сообщения. Если Min снова найдёт его в сети, он вернётся в список.</string>
     <string name="nodes_heard_remove_confirm">Убрать</string>
-    <!-- TASK-657: «Быть видимым» на экране «Рядом». -->
+    <!-- TASK-657: "Be visible" on Nearby. -->
     <string name="visible_title">Быть видимым</string>
     <string name="visible_hint">На 10 минут люди рядом по Bluetooth и Wi-Fi увидят код. Имени не будет.</string>
     <string name="visible_start">Быть видимым · 10 мин</string>

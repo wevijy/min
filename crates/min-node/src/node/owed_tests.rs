@@ -329,7 +329,7 @@ async fn a_peer_with_no_bundle_gets_a_pull_and_its_row_waits() {
     );
 }
 
-/// CB pass 2 (в): 37 rows in one attempt, each proved, are all taken, and
+/// CB pass 2 (c): 37 rows in one attempt, each proved, are all taken, and
 /// a message's entry in the pair's `ProofWait` is not pushed out.
 #[tokio::test]
 async fn a_burst_of_service_packets_is_proved_whole_and_leaves_proof_wait_alone() {
@@ -405,7 +405,7 @@ async fn a_burst_of_service_packets_is_proved_whole_and_leaves_proof_wait_alone(
     );
 }
 
-/// CB-7 / pass 2 (а): a frame that reached no interface is not sent, and
+/// CB-7 / pass 2 (a): a frame that reached no interface is not sent, and
 /// it waits its step all the same, so the tick does not seal it again.
 #[tokio::test]
 async fn a_send_that_reached_nobody_is_not_sent_and_waits_its_step() {
@@ -575,7 +575,7 @@ async fn an_avatar_held_by_the_lock_goes_at_the_unlock() {
     }
 }
 
-/// Pass 2 (г): a row at the ladder's top goes on news only, and no path is
+/// Pass 2 (d): a row at the ladder's top goes on news only, and no path is
 /// asked for it.
 #[tokio::test]
 async fn a_row_at_the_top_goes_on_news_only() {

@@ -84,8 +84,8 @@ class SegmentRowWrapTest {
     }
 
     /**
-     * TASK-674: equal thirds broke «Светла/я» and «Тёмна/я» on the emulator
-     * (360 dp, font 1.0) once «Как в телефоне» took a third of its own.
+     * TASK-674: equal thirds broke "Light" and "Dark" inside the word on the emulator
+     * (360 dp, font 1.0) once "As on the phone" took a third of its own.
      */
     @Test
     fun the_russian_theme_choices_keep_their_words_whole() {
@@ -95,8 +95,8 @@ class SegmentRowWrapTest {
     }
 
     /**
-     * TASK-675 (2): on a 1080 px phone (411 dp) at font 1.0, «Как в телефоне»
-     * broke into two lines inside the theme row of «Appearance», and its
+     * TASK-675 (2): on a 1080 px phone (411 dp) at font 1.0, "As on the phone"
+     * broke into two lines inside the theme row of "Appearance", and its
      * segment stood taller than its neighbours. The row is built as on the
      * screen: in its group, with its glyph.
      */
