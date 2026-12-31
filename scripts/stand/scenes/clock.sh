@@ -46,14 +46,14 @@ near_and_note() {  # arm
 }
 scene_run() {
   local r items=(clock-run clock-down clock-true)
-  for r in A B; do have $r && is_emu $r || { skip_rows "нужны два эмулятора" $items; return; }; done
-  has_cfg peer_A && has_cfg peer_B || { skip_rows "нужны --set peer_A=… peer_B=…" $items; return; }
+  for r in A B; do have $r && is_emu $r || { skip_rows "needs two emulators" $items; return; }; done
+  has_cfg peer_A && has_cfg peer_B || { skip_rows "needs --set peer_A=… peer_B=…" $items; return; }
   for r in A B; do min_start $r; set_clock $r 0; done; sleep 5
   open_chat A "$(cfg peer_A)"
-  note A --timeout 3 && { vrow clock-control FAIL "заметка видна при верных часах" "заметки нет" "chat at A"; return; }
-  vrow clock-control PASS "заметки нет" "часы верны" "chat at A"
+  note A --timeout 3 && { vrow clock-control FAIL "the note shows with the right clock" "no note" "chat at A"; return; }
+  vrow clock-control PASS "no note" "the clock is right" "chat at A"
 
-  set_clock B 18000 || { vrow clock-set FAIL "часы B не переставлены" "+5 ч" "date at B"; return; }
+  set_clock B 18000 || { vrow clock-set FAIL "the clock of B was not set" "+5 h" "date at B"; return; }
   sleep 3; min_stop A; min_start A; sleep 3
   [[ $(cfg skew_only 0) == 1 ]] && { set_clock B 0; sleep 20; }
   near_and_note clock-run; texts clock-run

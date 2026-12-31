@@ -55,7 +55,7 @@ try_walk() {  # arm i -> 2: void, repeat it
   local item="$1-$2" how void=0 T=$(cfg leave_max_s 60) C=$(cfg connect_s 120) m s left t0 bye out
   for how in ${=LINKS[$1]}; do
     [[ -n $(near_secs A "$(cfg peer_A)" $how $C) ]] && continue
-    vrow $item FAIL "нет контроля: '$(cfg peer_A)' не в «Рядом» у A ($how) за $C с" "контроль перед уходом" "A Contacts tab"
+    vrow $item FAIL "no control: '$(cfg peer_A)' is not on Nearby at A ($how) in $C s" "control before B goes" "A Contacts tab"
     return 1
   done
   sleep $(cfg settle_s 10)
@@ -66,12 +66,12 @@ try_walk() {  # arm i -> 2: void, repeat it
   bye=$(ends_after "$m" '19|21') out=$(ends_after "$m" 8)
   if [[ -n $s ]] && (( bye || ! out )); then
     void=1
-    vrow $item-void SKIP "прощаний $bye, таймаутов радио $out: это не уход, повтор" "0 и ≥ 1" "A journal after the kill"
+    vrow $item-void SKIP "farewells $bye, radio timeouts $out: not a walk away, once more" "0 and ≥ 1" "A journal after the kill"
   else
     judge $item "$s" le $T "A journal /nearby left .* links=0/ from the kill of B's emulator; timeouts $out, goodbyes 0"
     [[ -n $s ]] && TIMES[$1]+="$s "
   fi
-  b_return || { vrow $item-back FAIL "эмулятор B не поднялся за 180 с" - "$OUT/b-boot.log"; return 1; }
+  b_return || { vrow $item-back FAIL "emulator B did not come up in 180 s" - "$OUT/b-boot.log"; return 1; }
   min_start B; t0=$(now)
   judge $item-back "$(near_secs A "$(cfg peer_A)" ${LINKS[$1]##* } $C $t0)" le $C "A Contacts tab, s from Min's start at B"
   (( void )) && return 2
@@ -80,11 +80,11 @@ try_walk() {  # arm i -> 2: void, repeat it
 scene_run() {
   local arm i pid rc void; local -a arms=(${(s:,:)$(cfg arms walk,walkble)})
   typeset -gA TIMES LINKS=(walk "wifi ble" walkble ble)
-  if ! attached A B || ! is_emu A || ! is_emu B; then skip_rows "нужны два эмулятора" $arms; return; fi
-  has_cfg peer_A || { skip_rows "нужен --set peer_A=…" $arms; return; }
+  if ! attached A B || ! is_emu A || ! is_emu B; then skip_rows "needs two emulators" $arms; return; fi
+  has_cfg peer_A || { skip_rows "needs --set peer_A=…" $arms; return; }
   pid=$(b_qemu)
   if [[ $(print -r -- $pid | command grep -c .) != 1 ]] || tr '\0' '\n' < /proc/$pid/cmdline | command grep -qx -- -read-only; then
-    skip_rows "B без своего диска: STAND_KEEP=${SER[B]#emulator-} scripts/stand/emu.sh" $arms; return
+    skip_rows "B has no disk of its own: STAND_KEEP=${SER[B]#emulator-} scripts/stand/emu.sh" $arms; return
   fi
   save_start $pid
   for arm in $arms; do
@@ -94,11 +94,11 @@ scene_run() {
       try_walk $arm $i; rc=$?
       case $rc in
         0) (( i++ )); void=0 ;;
-        2) (( ++void < 3 )) || { vrow $arm-$i FAIL "три попытки подряд с прощанием" "уход без прощания" "A journal"; break } ;;
+        2) (( ++void < 3 )) || { vrow $arm-$i FAIL "three tries in a row with a farewell" "gone without a farewell" "A journal"; break } ;;
         *) break ;;
       esac
     done
-    vrow $arm PERSON "секунды: ${TIMES[$arm]:-нет}" "N=$(cfg n 5), медиана — человеку" "PC clock to A's journal line"
+    vrow $arm PERSON "seconds: ${TIMES[$arm]:-none}" "N=$(cfg n 5), the median is for a person" "PC clock to A's journal line"
     if [[ $arm == walkble ]]; then set_wifi A on >/dev/null; set_wifi B on >/dev/null; fi
   done
   rm -f $OUT/b-start.json

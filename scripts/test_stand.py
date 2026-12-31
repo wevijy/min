@@ -59,7 +59,7 @@ class Report(unittest.TestCase):
     def test_green_run_names_what_was_not_checked(self):
         code, text = self.run_of({"a": (0, [("x", "PASS"), ("y", "SKIP")]), "b": (0, [("z", "PASS")])})
         self.assertEqual(code, 0)
-        self.assertIn("2 шагов, 3 пунктов: 2 pass, 0 fail, 1 skip, 0 person; 2 мин 5 с", text)
+        self.assertIn("2 steps, 3 items: 2 pass, 0 fail, 1 skip, 0 person; 2 min 5 s", text)
         self.assertIn("a / y", text)
 
     def test_a_failed_check_is_named(self):
@@ -70,7 +70,7 @@ class Report(unittest.TestCase):
     def test_a_scene_that_died_is_a_failure(self):
         code, text = self.run_of({"a": (0, [("x", "PASS")]), "dead": (3, None)})
         self.assertEqual(code, 1)
-        self.assertIn("**dead**: вердикта нет, выход 3", text)
+        self.assertIn("**dead**: no verdict, exit 3", text)
 
     def test_a_scene_that_died_halfway_is_a_failure(self):
         code, _ = self.run_of({"a": (126, [("x", "PASS")])})

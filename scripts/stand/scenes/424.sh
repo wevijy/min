@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # TASK-424: seconds until a neighbour that went leaves A's Nearby, read from
 # A's journal line `nearby left … link=… reason=… links=…` (hook K4), N tries
-# an arm (plan §3, "Задачи до релиза"). B goes one of three ways:
+# an arm (plan §3). B goes one of three ways:
 #   wifi  Min's Wi-Fi off at B: A loses B's Wi-Fi link (`link=WIFI`);
 #   stop  Min force-stopped at B: B leaves A's list (`links=0`);
 #   ble   Min's Bluetooth off at B (hook K2): A loses B's BLE link (`link=BLE`).
@@ -50,11 +50,11 @@ try_arm() {  # arm i
   m=$(journal_mark A)
   b_up $arm
   if ! wait_jline A "$CONNECTED ${LINK_RX[$arm]}" "$m" $C; then
-    vrow $item FAIL "нет контроля: '$CONNECTED ${LINK_RX[$arm]}' у A за $C с" "контроль перед действием" "A journal after B came back"
+    vrow $item FAIL "no control: '$CONNECTED ${LINK_RX[$arm]}' at A in $C s" "control before the action" "A journal after B came back"
     return
   fi
   if [[ -z $(near_secs A "$(cfg peer_A)" ${NEAR_HOW[$arm]} $C) ]]; then
-    vrow $item FAIL "нет контроля: '$(cfg peer_A)' не в «Рядом» у A (${NEAR_HOW[$arm]}) за $C с" "контроль перед действием" "A Contacts tab after B came back"
+    vrow $item FAIL "no control: '$(cfg peer_A)' is not on Nearby at A (${NEAR_HOW[$arm]}) in $C s" "control before the action" "A Contacts tab after B came back"
     return
   fi
   sleep $(cfg settle_s 5)
@@ -65,7 +65,7 @@ try_arm() {  # arm i
   s=$JSECS
   cause=$(print -r -- $JLINE | command grep -oE 'reason=[A-Z_]+ after_ms=[0-9]+ links=[0-9]+')
   gone=$(disconnects_after $m)
-  judge $item "$s" le $T "A journal /${LEFT_RX[$arm]}/ from the action; ${cause:-нет строки}; peer disconnected=$gone"
+  judge $item "$s" le $T "A journal /${LEFT_RX[$arm]}/ from the action; ${cause:-no line}; peer disconnected=$gone"
   [[ -n $s ]] && TIMES[$arm]+="$s "
 }
 
@@ -74,16 +74,16 @@ scene_run() {
   local -a arms=(${(s:,:)$(cfg arms wifi,stop,ble)})
   typeset -gA TIMES
   if ! attached A B; then
-    for arm in $arms; do skip_rows "нужны два устройства (A и B)" 424-$arm; done
+    for arm in $arms; do skip_rows "needs two devices (A and B)" 424-$arm; done
     return
   fi
   if ! has_cfg peer_A; then
-    for arm in $arms; do skip_rows "нужен --set peer_A=…" 424-$arm; done
+    for arm in $arms; do skip_rows "needs --set peer_A=…" 424-$arm; done
     return
   fi
   local was_b=$(wifi_state B)
   for arm in $arms; do
-    if [[ $arm == ble ]] && ! ble_ready A B; then skip_rows "нужен телефон (BLE)" 424-ble; continue; fi
+    if [[ $arm == ble ]] && ! ble_ready A B; then skip_rows "needs a phone (BLE)" 424-ble; continue; fi
     # B starts the arm gone, so the first try's return is a new connection:
     # wait for A's departure line (or pre_wait_s, if B was not listed).
     local m0=$(journal_mark A)
@@ -91,7 +91,7 @@ scene_run() {
     wait_jline A "${LEFT_RX[$arm]}" "$m0" $(cfg pre_wait_s 40)
     for i in {1..$(cfg n 5)}; do try_arm $arm $i; done
     b_up $arm
-    vrow 424-$arm PERSON "секунды: ${TIMES[$arm]:-нет}" "N=$(cfg n 5), медиана — человеку" "PC clock to A's journal line"
+    vrow 424-$arm PERSON "seconds: ${TIMES[$arm]:-none}" "N=$(cfg n 5), the median is for a person" "PC clock to A's journal line"
   done
   min_start B; sleep 2
   [[ -n $was_b ]] && set_wifi B $was_b >/dev/null

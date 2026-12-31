@@ -28,11 +28,11 @@ rename_to() {  # role shown-name new-name
 scene_run() {
   local seen m
   if ! attached A B || ! is_emu A || ! is_emu B || ! has_cfg peer_A || ! has_cfg peer_B; then
-    skip_rows "нужны два эмулятора и --set peer_A=… peer_B=…" 859 857 473; return
+    skip_rows "needs two emulators and --set peer_A=… peer_B=…" 859 857 473; return
   fi
   local alias=$(cfg alias MyFriend); seen=$(cfg alias_seen $alias)
   if [[ $(cfg items 859,857,473) == *859* ]]; then
-    if ! rename_to A "$(cfg peer_A)" $alias; then vrow 859-rename FAIL "не переименован" "экран контакта" "UI of ${SER[A]}"
+    if ! rename_to A "$(cfg peer_A)" $alias; then vrow 859-rename FAIL "not renamed" "the contact's screen" "UI of ${SER[A]}"
     else
       open_tab A @string/tab_chats >/dev/null
       judge 859-shown "$(secs_has A $seen 10)" le 10 "A Chats tab names B '$seen'"

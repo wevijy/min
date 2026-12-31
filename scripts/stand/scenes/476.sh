@@ -12,8 +12,8 @@
 CONNECTED='min_node::node: peer connected'
 scene_run() {
   local d=$(dir_of A) m s pid txt
-  if ! on_phones A; then skip_rows "нужен телефон (BLE)" 476-connected 476-disconnects 476-pc-to-phone 476-phone-to-pc; return; fi
-  if [[ ! -x $MIN_BIN ]]; then vrow 476-connected FAIL "нет $MIN_BIN" "min собран" "-"; return; fi
+  if ! on_phones A; then skip_rows "needs a phone (BLE)" 476-connected 476-disconnects 476-pc-to-phone 476-phone-to-pc; return; fi
+  if [[ ! -x $MIN_BIN ]]; then vrow 476-connected FAIL "no $MIN_BIN" "min is built" "-"; return; fi
   m=$(journal_mark A)
   RUST_LOG=info $MIN_BIN run --identity $(cfg pc_identity pc) --ble --ble-role central --seconds $(( $(cfg minutes 10) * 60 + 120 )) > $d/pc-node.log 2>&1 &
   pid=$!
@@ -31,7 +31,7 @@ scene_run() {
   if has_cfg to && has_cfg server; then
     $MIN_BIN send --identity $(cfg sender pc-send) --server $(cfg server) --to $(cfg to) --text "stand-476-$(date +%s)" --timeout 60 > $d/pc-send.log 2>&1
     judge 476-pc-to-phone $? eq 0 "min send exit code (delivery proof within 60 s)"
-  else skip_rows "нужны --set to=… server=…" 476-pc-to-phone; fi
+  else skip_rows "needs --set to=… server=…" 476-pc-to-phone; fi
   if has_cfg pc_name; then
     txt="stand476$(date +%s)"
     if open_tab A @string/tab_chats >/dev/null && ui A tap "$(cfg pc_name)" --timeout 5 >/dev/null; then
@@ -41,6 +41,6 @@ scene_run() {
     fi
     sleep 20
     judge 476-phone-to-pc $(command grep -c "$txt" $d/pc-node.log) ge 1 "PC node log carries the text"
-  else skip_rows "нужен --set pc_name=…" 476-phone-to-pc; fi
+  else skip_rows "needs --set pc_name=…" 476-phone-to-pc; fi
   kill $pid 2>/dev/null
 }

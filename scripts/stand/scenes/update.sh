@@ -11,12 +11,12 @@ list_rows() {  # role tab-ref out-file
 }
 compare_rows() {  # item before after
   local b=$(command grep -c . $2) a=$(command grep -c . $3)
-  if (( b == 0 )); then vrow $1 FAIL "прибор пуст" "= до" "0 строк до установки: $2"
-  else judge $1 $a eq $b "строк после против $b до; $3"; fi
+  if (( b == 0 )); then vrow $1 FAIL "nothing read" "= before" "0 lines before the installation: $2"
+  else judge $1 $a eq $b "lines after against $b before; $3"; fi
 }
 scene_run() {
   local r d mark
-  if [[ -z $APK ]]; then skip_rows "нужен --apk" chats contacts crash unreadable; return; fi
+  if [[ -z $APK ]]; then skip_rows "needs --apk" chats contacts crash unreadable; return; fi
   for r in ${(ko)SER}; do
     d=$(dir_of $r)
     mark=$(journal_mark $r)

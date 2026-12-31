@@ -11,14 +11,14 @@
 # Arm that must go red: --set stop_first=1 (B stopped, not minimised).
 scene_run() {
   local items=(862-held 862-still-listed 862-control-stop) m n
-  if ! ble_ready A B || ! has_cfg peer_A; then skip_rows "нужны A и B с Bluetooth и --set peer_A=…" $items; return; fi
+  if ! ble_ready A B || ! has_cfg peer_A; then skip_rows "needs A and B with Bluetooth and --set peer_A=…" $items; return; fi
   local was=$(wifi_state A)
   set_wifi A off >/dev/null; set_ble A off; sleep 3
   m=$(journal_mark A)
   set_ble A on; min_start B
   wait_jline A 'min_node::node: peer connected addr=Ble' "$m" $(cfg connect_s 120)
   if [[ -z $JSECS || -z $(near_secs A "$(cfg peer_A)" ble $(cfg connect_s 120)) ]]; then
-    vrow 862-held FAIL "нет контроля: B не «рядом» у A по Bluetooth" "контроль перед действием" "A journal, Contacts tab"
+    vrow 862-held FAIL "no control: B is not nearby at A over Bluetooth" "control before the action" "A journal, Contacts tab"
   else
     m=$(journal_mark A)
     if [[ $(cfg stop_first 0) == 1 ]]; then min_stop B; else

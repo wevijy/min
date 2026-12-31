@@ -8,7 +8,7 @@ the last line the count. Exit code of `finish`: 1 on any FAIL, on a missing or
 failed frame and when no check ran (PASS + FAIL = 0).
 
 An instrument that read nothing fails: an empty value or an empty journal is
-`FAIL` with the value `прибор пуст`, never a PASS of "the event did not
+`FAIL` with the value `nothing read`, never a PASS of "the event did not
 happen".
 
 usage:
@@ -27,7 +27,7 @@ import re
 import sys
 
 STATUSES = ("PASS", "FAIL", "SKIP", "PERSON")
-EMPTY = "прибор пуст"
+EMPTY = "nothing read"
 OPS = {"le": operator.le, "lt": operator.lt, "ge": operator.ge, "gt": operator.gt,
        "eq": operator.eq, "ne": operator.ne}
 SIGN = {"le": "≤", "lt": "<", "ge": "≥", "gt": ">", "eq": "=", "ne": "≠"}
@@ -109,9 +109,9 @@ def finish(tsv) -> int:
     frame = rows[0] if rows and rows[0][0] == "frame" else None
     checks = [r for r in rows if r[0] != "frame"]
     count = {s: sum(1 for r in checks if r[1] == s) for s in STATUSES}
-    frame_status = frame[1] if frame else "FAIL (нет кадра)"
-    line = (f"{len(checks)} пунктов: {count['PASS']} pass, {count['FAIL']} fail, "
-            f"{count['SKIP']} skip, {count['PERSON']} person; кадр {frame_status}")
+    frame_status = frame[1] if frame else "FAIL (no frame)"
+    line = (f"{len(checks)} items: {count['PASS']} pass, {count['FAIL']} fail, "
+            f"{count['SKIP']} skip, {count['PERSON']} person; frame {frame_status}")
     with open(tsv, "a", encoding="utf-8") as f:
         f.write(line + "\n")
     print(line)
@@ -147,13 +147,13 @@ def report(run, seconds) -> int:
         for s in STATUSES:
             total[s] += count[s]
         if not checks:
-            failed.append(f"- **{name}**: вердикта нет, выход {code} (`{name}.log`)")
+            failed.append(f"- **{name}**: no verdict, exit {code} (`{name}.log`)")
         ran = count["PASS"] + count["FAIL"]
         if ran and code != "0" and not count["FAIL"]:
-            failed.append(f"- **{name}**: выход {code} без проваленных пунктов (`{name}.log`)")
+            failed.append(f"- **{name}**: exit {code} with no failed item (`{name}.log`)")
         for r in checks:
             if r[1] == "FAIL":
-                failed.append(f"- **{name}** / {r[0]}: {r[2]}, надо {r[3]} ({r[4]})")
+                failed.append(f"- **{name}** / {r[0]}: {r[2]}, wanted {r[3]} ({r[4]})")
             elif r[1] in ("SKIP", "PERSON"):
                 left.append(f"- {name} / {r[0]}: {r[2]}")
         table.append(f"| {name} | {count['PASS']} | {count['FAIL']} | {count['SKIP']} | "
@@ -163,15 +163,15 @@ def report(run, seconds) -> int:
     if os.path.isfile(person):
         with open(person, encoding="utf-8") as f:
             hands = [f"- [ ] {l.strip()}" for l in f if l.strip()]
-    head = (f"{len(steps)} шагов, {sum(total.values())} пунктов: {total['PASS']} pass, "
+    head = (f"{len(steps)} steps, {sum(total.values())} items: {total['PASS']} pass, "
             f"{total['FAIL']} fail, {total['SKIP']} skip, {total['PERSON']} person; "
-            f"{int(seconds) // 60} мин {int(seconds) % 60} с")
-    parts = ["# Прогон на стенде", head, "## Не прошло", "\n".join(failed) or "Ничего.",
-             "## По шагам",
-             "\n".join(["| шаг | pass | fail | skip | person | секунд |",
+            f"{int(seconds) // 60} min {int(seconds) % 60} s")
+    parts = ["# Stand run", head, "## Failed", "\n".join(failed) or "Nothing.",
+             "## By step",
+             "\n".join(["| step | pass | fail | skip | person | seconds |",
                         "|---|---|---|---|---|---|"] + table),
-             "## Не проверено", "\n".join(left) or "Ничего.",
-             "## Осталось человеку", "\n".join(hands) or "Ничего."]
+             "## Not checked", "\n".join(left) or "Nothing.",
+             "## Left for a person", "\n".join(hands) or "Nothing."]
     out = os.path.join(run, "report.md")
     with open(out, "w", encoding="utf-8") as f:
         f.write("\n\n".join(parts) + "\n")

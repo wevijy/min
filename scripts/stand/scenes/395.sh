@@ -11,13 +11,13 @@
 median() { print -l -- "$@" | sort -n | awk '{a[NR]=$1} END{print (NR%2)?a[(NR+1)/2]:(a[NR/2]+a[NR/2+1])/2}' }
 scene_run() {
   local N=$(cfg n 5) TO=$(cfg near_timeout_s 180) mode r i s t0 vals bad
-  vrow 570 SKIP "нужен пустой профиль: на личных телефонах нельзя" - "personal phones hold chats"
-  if ! attached A B; then skip_rows "нужен телефон (A и B)" 395-wifi 395-ble; return; fi
-  if ! has_cfg peer_A; then skip_rows "нужен --set peer_A=…" 395-wifi 395-ble; return; fi
+  vrow 570 SKIP "needs an empty profile: not on personal phones" - "personal phones hold chats"
+  if ! attached A B; then skip_rows "needs a phone (A and B)" 395-wifi 395-ble; return; fi
+  if ! has_cfg peer_A; then skip_rows "needs --set peer_A=…" 395-wifi 395-ble; return; fi
   typeset -A was
   for r in A B; do was[$r]=$(wifi_state $r); done
   for mode in wifi ble; do
-    if [[ $mode == ble ]] && ! ble_ready A B; then skip_rows "нужен телефон (BLE)" 395-ble; continue; fi
+    if [[ $mode == ble ]] && ! ble_ready A B; then skip_rows "needs a phone (BLE)" 395-ble; continue; fi
     for r in A B; do set_wifi $r $([[ $mode == wifi ]] && echo on || echo off) >/dev/null; done
     vals=(); bad=0
     for i in {1..$N}; do
@@ -27,7 +27,7 @@ scene_run() {
       [[ -z $s ]] && { bad=$i; break; }
       vals+=($s)
     done
-    if (( bad )); then vrow 395-$mode FAIL "прибор пуст" "попытка $bad: нет строки за $TO с" "Contacts dump"
+    if (( bad )); then vrow 395-$mode FAIL "nothing read" "try $bad: no line in $TO s" "Contacts dump"
     else measure 395-$mode $(median $vals) le ${mode}_max_s "median of ${(j:,:)vals} s, N=$N, am start -> row nearby"; fi
   done
   for r in A B; do [[ -n ${was[$r]} ]] && set_wifi $r ${was[$r]} >/dev/null; done

@@ -10,7 +10,7 @@
 scene_run() {
   local a=$(cfg peer_A) b=$(cfg peer_B) w=$(cfg wait_s 5) ws=$(cfg while_s 10) x=r$(( EPOCHSECONDS % 100000 )) i m
   if ! attached A B || [[ -z $a || -z $b ]]; then
-    skip_rows "нужны два телефона и --set peer_A=… peer_B=…" restart-from restart-to restart-while; return
+    skip_rows "needs two phones and --set peer_A=… peer_B=…" restart-from restart-to restart-while; return
   fi
   for i in {1..$(cfg n 8)}; do
     min_stop B

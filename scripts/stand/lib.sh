@@ -161,10 +161,10 @@ read_address() {
 # --set pc_name=<the sender's chat on the phone> --set to=<phone address>
 pc_ready() {  # items... -> 0 when the PC side is set up; rows FAIL/SKIP otherwise
   local i
-  if [[ ! -x $MIN_BIN ]]; then for i in "$@"; do vrow $i FAIL "нет $MIN_BIN" "min собран" "-"; done; return 1; fi
-  if ! has_cfg pc_name; then skip_rows "нужно --set pc_name=… (чат отправителя на телефоне)" "$@"; return 1; fi
+  if [[ ! -x $MIN_BIN ]]; then for i in "$@"; do vrow $i FAIL "no $MIN_BIN" "min is built" "-"; done; return 1; fi
+  if ! has_cfg pc_name; then skip_rows "needs --set pc_name=… (the sender's chat on the phone)" "$@"; return 1; fi
   has_cfg to || CFG[to]=$(read_address A)
-  if [[ -z $(cfg to) ]]; then for i in "$@"; do vrow $i FAIL "нет адреса телефона" "--set to=…" "About→Permanent address"; done; return 1; fi
+  if [[ -z $(cfg to) ]]; then for i in "$@"; do vrow $i FAIL "no address of the phone" "--set to=…" "About→Permanent address"; done; return 1; fi
   print -r -- "$(cfg to)" > $(dir_of A)/address.txt
 }
 pc_send() {  # log min-send-args... -> `min send` in the background; $! is its pid
@@ -202,7 +202,7 @@ measure() {  # item value op threshold-key source
   local item=$1 value=$2 op=$3 key=$4 src=$5
   if [[ -z $value ]]; then judge $item "" $op ${CFG[$key]-0} "$src"
   elif has_cfg $key; then judge $item $value $op ${CFG[$key]} "$src"
-  else vrow $item PERSON $value "порог не назначен (--set $key=…)" "$src"; fi
+  else vrow $item PERSON $value "no threshold is set (--set $key=…)" "$src"; fi
 }
 
 # Back to the tab bar of the main screen: start Min when it is not on top,
@@ -282,8 +282,8 @@ frame() {
     print -r -- "${sha}" > $(dir_of $r)/git_sha.txt
     print -r -- "$sdk" > $(dir_of $r)/sdk.txt
   done
-  (( ${#SER} )) || { vrow frame FAIL "нет устройств" - "--serial"; return }
-  vrow frame $( ((ok)) && echo PASS || echo FAIL) "${fr%; }" "все поля" "getprop, dumpsys package, About→Build"
+  (( ${#SER} )) || { vrow frame FAIL "no devices" - "--serial"; return }
+  vrow frame $( ((ok)) && echo PASS || echo FAIL) "${fr%; }" "every field" "getprop, dumpsys package, About→Build"
 }
 sdk_of() { cat $(dir_of $1)/sdk.txt }
 
@@ -297,16 +297,16 @@ install_apk() {  # role
   for i in {1..$(cfg install_wait_s 300)}; do
     after=$(sh_ $r "dumpsys package $PKG 2>/dev/null | grep -m1 lastUpdateTime")
     [[ -n $after && $after != $before ]] && break
-    (( i == 10 )) && echo ">>> подтверди установку на ${SER[$r]}, если телефон спрашивает"
+    (( i == 10 )) && echo ">>> confirm the installation on ${SER[$r]} if the phone asks"
     sleep 1
   done
   wait
-  if [[ $after == $before ]]; then vrow install-$r FAIL "lastUpdateTime не сменился" "смена" "dumpsys package"; return 1; fi
+  if [[ $after == $before ]]; then vrow install-$r FAIL "lastUpdateTime did not change" "a change" "dumpsys package"; return 1; fi
   min_start $r; sleep 4
   got=$(build_sha $r)
   want=$(cfg expect_sha ${${APK:t}[(ws:-:)3]%.apk})
-  if [[ -z $got ]]; then vrow install-$r FAIL "прибор пуст" "sha=$want" "About→Build"
-  elif [[ ! $want =~ '^[0-9a-f]+$' ]]; then vrow install-$r PERSON "sha=$got" "имя APK без sha (--set expect_sha=…)" "About→Build"
+  if [[ -z $got ]]; then vrow install-$r FAIL "nothing read" "sha=$want" "About→Build"
+  elif [[ ! $want =~ '^[0-9a-f]+$' ]]; then vrow install-$r PERSON "sha=$got" "no sha in the name of the APK (--set expect_sha=…)" "About→Build"
   elif [[ $got == $want* || $want == $got* ]]; then vrow install-$r PASS "sha=$got" "sha=$want" "About→Build vs APK name"
   else vrow install-$r FAIL "sha=$got" "sha=$want" "About→Build vs APK name"; fi
 }

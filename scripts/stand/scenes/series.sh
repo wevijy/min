@@ -15,22 +15,22 @@
 scene_run() {
   local from=$(cfg from B) to=$(cfg to A) name=$(cfg name) n=$(cfg n 50) every=$(cfg every_s 0) link=$(cfg link BLE)
   local limit=$(cfg msg_s 10) i t0 t1 m got=0 lost=0 worst=0 s tag=$(( EPOCHSECONDS % 100000 ))
-  [[ -n $name ]] && attached $from $to || { vrow series FAIL "нет --set name или телефона" - "--set"; return }
+  [[ -n $name ]] && attached $from $to || { vrow series FAIL "no --set name or no phone" - "--set"; return }
   if has_cfg ble_only; then
-    ble_ready $from $to || { skip_rows "нужен Bluetooth у обоих" series-received series-link; return }
+    ble_ready $from $to || { skip_rows "needs Bluetooth on both" series-received series-link; return }
     m=$(journal_mark $from); set_wifi $from off; set_wifi $to off
     # The link itself is judged by series-link: this only lets it come up.
     wait_jline $from 'nearby links wifi=0 ble=[1-9]' "$m" 60 || sleep 5
   fi
-  if has_cfg deaf; then set_ble $to off || { vrow series-deaf FAIL "Bluetooth не выключился" - "journal stand: ble"; return }; fi
+  if has_cfg deaf; then set_ble $to off || { vrow series-deaf FAIL "Bluetooth did not turn off" - "journal stand: ble"; return }; fi
   to_root $to >/dev/null
   open_tab $from @string/tab_chats >/dev/null && ui $from tap "$name" --timeout 5 >/dev/null \
-    && ui $from tap @string/chat_input --timeout 5 >/dev/null || { vrow series FAIL "чат не открылся" - "ui $from"; return }
+    && ui $from tap @string/chat_input --timeout 5 >/dev/null || { vrow series FAIL "the chat did not open" - "ui $from"; return }
   settle $from 1
   m=$(journal_mark $to); t0=$(now)
   for i in {1..$n}; do
     ui $from type "s$tag-$i" >/dev/null && ui $from tapdesc @string/chat_send_cd --timeout 5 >/dev/null \
-      || { vrow series-send FAIL "не отправлено: $i" "$n" "ui $from"; break }
+      || { vrow series-send FAIL "not sent: $i" "$n" "ui $from"; break }
     t1=$(now)
     (( i == 1 )) && ui $from tap @string/sec_send_anyway >/dev/null
     while (( EPOCHREALTIME - t1 < limit )); do

@@ -34,8 +34,8 @@ scene_run() {
     ui $r rowhas @string/s_applock @string/applock_state_on >/dev/null && lock=on || lock=off
     self=$(ui $r state @string/s_scrsec)
     if [[ $lock == off ]]; then
-      if ! has_cfg pin; then vrow 623-$r SKIP "замок выключен; нужен --set pin=…" - "Privacy"; to_root $r >/dev/null; continue; fi
-      if ! lock_on $r $(cfg pin); then vrow 623-$r FAIL "замок не включился" "замок вкл." "App lock dump"; to_root $r >/dev/null; continue; fi
+      if ! has_cfg pin; then vrow 623-$r SKIP "the lock is off; needs --set pin=…" - "Privacy"; to_root $r >/dev/null; continue; fi
+      if ! lock_on $r $(cfg pin); then vrow 623-$r FAIL "the lock did not turn on" "lock on" "App lock dump"; to_root $r >/dev/null; continue; fi
       lock=on; turned=1
     fi
     want=@string/s_scrsec_sub
@@ -47,7 +47,7 @@ scene_run() {
       ui $r row @string/s_scrsec >> $(dir_of $r)/623-row.txt
       vrow 623-$r FAIL "$(tail -n +2 $(dir_of $r)/623-row.txt | tr '\n' '/')" "${want#@string/}" "Privacy row s_scrsec; lock=$lock sdk=$sdk self=$self"
     fi
-    if (( turned )); then lock_off $r $(cfg pin) || vrow 623-restore-$r FAIL "замок не выключился" "выкл." "App lock"; fi
+    if (( turned )); then lock_off $r $(cfg pin) || vrow 623-restore-$r FAIL "the lock did not turn off" "off" "App lock"; fi
     to_root $r >/dev/null
   done
 }

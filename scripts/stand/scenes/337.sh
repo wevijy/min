@@ -13,11 +13,11 @@
 scene_run() {
   local d=$(dir_of A) wait=$(cfg wait_s 3600) mb f pid t0 s p peak first="" last="" n
   local -a sizes=(${(s:,:)$(cfg sizes_mb 100,1000)})
-  if ! attached A; then skip_rows "нужен телефон" 337-ratio; return; fi
+  if ! attached A; then skip_rows "needs a phone" 337-ratio; return; fi
   pc_ready 337-ratio || return
   for mb in $sizes; do
     f=$OUT/stand-337-${mb}m.bin; gen_file $f $mb
-    if ! open_chat A "$(cfg pc_name)"; then vrow 337-peak-$mb FAIL "чат не открыт" "$(cfg pc_name)" "Chats"; rm -f $f; continue; fi
+    if ! open_chat A "$(cfg pc_name)"; then vrow 337-peak-$mb FAIL "the chat did not open" "$(cfg pc_name)" "Chats"; rm -f $f; continue; fi
     pc_send $d/337-send-$mb.log --file $f --timeout $wait; pid=$!
     peak=""; n=0; s=""
     if tap_download A 180; then
@@ -30,10 +30,10 @@ scene_run() {
       done
     fi
     kill $pid 2>/dev/null; wait $pid 2>/dev/null
-    if [[ -z $s ]]; then vrow 337-peak-$mb FAIL "файл не получен целиком (${n} замеров)" "downloaded" "$d/337-send-$mb.log"
-    elif (( n == 0 )); then vrow 337-peak-$mb FAIL "прибор пуст" "PSS" "dumpsys meminfo $PKG"
+    if [[ -z $s ]]; then vrow 337-peak-$mb FAIL "the file did not come whole (${n} samples)" "downloaded" "$d/337-send-$mb.log"
+    elif (( n == 0 )); then vrow 337-peak-$mb FAIL "nothing read" "PSS" "dumpsys meminfo $PKG"
     else
-      vrow 337-peak-$mb PERSON "${peak} kB за ${s} с, ${n} замеров" "-" "dumpsys meminfo $PKG TOTAL PSS, 1/s, tap to 'downloaded'"
+      vrow 337-peak-$mb PERSON "${peak} kB in ${s} s, ${n} samples" "-" "dumpsys meminfo $PKG TOTAL PSS, 1/s, tap to 'downloaded'"
       [[ -z $first ]] && first=$peak; last=$peak
     fi
     rm -f $f

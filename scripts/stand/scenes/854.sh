@@ -7,8 +7,8 @@
 # Threshold near_max_s (default 120 s, also the wait). Arm: --set near_max_s=0.
 scene_run() {
   local T=$(cfg near_max_s 120) w r s
-  if ! attached A B; then skip_rows "нужен телефон (A и B)" 854-wifi-A 854-wifi-B 854-ble-A 854-ble-B; return; fi
-  if ! has_cfg peer_A || ! has_cfg peer_B; then skip_rows "нужны --set peer_A=… peer_B=…" 854-wifi-A 854-wifi-B 854-ble-A 854-ble-B; return; fi
+  if ! attached A B; then skip_rows "needs a phone (A and B)" 854-wifi-A 854-wifi-B 854-ble-A 854-ble-B; return; fi
+  if ! has_cfg peer_A || ! has_cfg peer_B; then skip_rows "needs --set peer_A=… peer_B=…" 854-wifi-A 854-wifi-B 854-ble-A 854-ble-B; return; fi
   typeset -A was
   for r in A B; do was[$r]=$(wifi_state $r); set_wifi $r on >/dev/null; done
   for r in A B; do
@@ -22,7 +22,7 @@ scene_run() {
       judge 854-ble-$r "$s" le $T "Contacts: row '$(cfg peer_$r)' nearby · Bluetooth, Min Wi-Fi off at both"
     done
   else
-    skip_rows "нужен телефон (BLE)" 854-ble-A 854-ble-B
+    skip_rows "needs a phone (BLE)" 854-ble-A 854-ble-B
   fi
   for r in A B; do [[ -n ${was[$r]} ]] && set_wifi $r ${was[$r]} >/dev/null; done
 }

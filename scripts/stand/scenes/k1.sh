@@ -13,8 +13,8 @@ scene_run() {
     out=$(ui $r has $ref --timeout 5)
     # The screen's title as matched, so the log shows which language was on screen.
     title=$(ui $r has @string/net_title | sed "s/ at .*//")
-    if [[ $out == found* ]]; then vrow k1-$r PASS "$out; title $title" "найден" "app locale '${loc:-system}', Settings→Network by @string names"
-    else vrow k1-$r FAIL "$out" "найден" "app locale '${loc:-system}'"; fi
+    if [[ $out == found* ]]; then vrow k1-$r PASS "$out; title $title" "found" "app locale '${loc:-system}', Settings→Network by @string names"
+    else vrow k1-$r FAIL "$out" "found" "app locale '${loc:-system}'"; fi
     to_root $r >/dev/null
   done
 }

@@ -20,7 +20,7 @@ wait_line() {  # role regex after-ms timeout -> seconds, empty on timeout
 }
 scene_run() {
   local m1 m2 s1 s2 r
-  if ! ble_ready A B; then skip_rows "нужен телефон (BLE, A и B)" 832-caught 832-refusal 832-reconnect; return; fi
+  if ! ble_ready A B; then skip_rows "needs a phone (BLE, A and B)" 832-caught 832-refusal 832-reconnect; return; fi
   typeset -A was
   for r in A B; do was[$r]=$(wifi_state $r); set_wifi $r off >/dev/null; done
   min_stop B; sleep 2
@@ -39,6 +39,6 @@ n = sum(1 for l in open(sys.argv[1], encoding="utf-8", errors="replace")
         if re.match(r"^(\d+) ", l) and int(l.split()[0]) > int(sys.argv[2]) and "min_service=" in l)
 print(n)
 PY
-)" "строка отказа при остановке" "A journal /min_service=/"
+)" "a refusal line at the stop" "A journal /min_service=/"
   for r in A B; do [[ -n ${was[$r]} ]] && set_wifi $r ${was[$r]} >/dev/null; done
 }

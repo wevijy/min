@@ -36,15 +36,15 @@ join_and_write() {  # role link text timeout
 }
 scene_run() {
   local r l l2 items=(onetime-first onetime-second onetime-fresh onetime-names)
-  for r in A B R; do { have $r && is_emu $r } || { skip_rows "нужны три эмулятора" $items; return; }; done
-  set_clock R $(cfg skew_s 0) || { vrow onetime-setup FAIL "часы R не переставлены" "$(cfg skew_s 0) с" "date at R"; return; }
+  for r in A B R; do { have $r && is_emu $r } || { skip_rows "needs three emulators" $items; return; }; done
+  set_clock R $(cfg skew_s 0) || { vrow onetime-setup FAIL "the clock of R was not set" "$(cfg skew_s 0) s" "date at R"; return; }
   sleep 5
   for r in A B; do
-    del_contact $r $NAME[R] && del_contact R $NAME[$r] || { vrow onetime-setup FAIL "контакт не удалён ($r, R)" "контакты удалены" "Chats"; return; }
+    del_contact $r $NAME[R] && del_contact R $NAME[$r] || { vrow onetime-setup FAIL "the contact was not deleted ($r, R)" "the contacts are deleted" "Chats"; return; }
   done
   sleep 5
   l=$(one_link R)
-  (( ${#l} >= 100 )) || { vrow onetime-setup FAIL "ссылка не снята" "min://intro" "Scan tab of R"; return; }
+  (( ${#l} >= 100 )) || { vrow onetime-setup FAIL "the link was not read" "min://intro" "Scan tab of R"; return; }
   join_and_write A "$l" onetimefirst $(cfg deliver_s 90)
   judge onetime-first "$JOINED" le $(cfg deliver_s 90) "R journal 'received link=' after A took the link and wrote"
   l2=$l; [[ $(cfg fresh 0) == 1 ]] && l2=$(one_link R)
@@ -53,7 +53,7 @@ scene_run() {
     judge onetime-second "$([[ -n $JOINED ]] && echo 1 || echo 0)" eq 0 "R journal 'received link=' within $(cfg quiet_s 90) s after B took the used link and wrote"
     open_tab R @string/tab_chats >/dev/null
     judge onetime-second-unseen "$(ui R count $NAME[B])" eq 0 "R Chats tab: no B, no request from B"
-  else vrow onetime-second PERSON "B не взял ссылку или не смог написать" "смотрит человек" "UI of B"; fi
+  else vrow onetime-second PERSON "B did not take the link or could not write" "a person looks" "UI of B"; fi
   l=$(one_link R)
   join_and_write B "$l" onetimefresh $(cfg deliver_s 90)
   judge onetime-fresh "$JOINED" le $(cfg deliver_s 90) "R journal 'received link=' after B took a new link and wrote (control)"

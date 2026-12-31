@@ -70,7 +70,7 @@ scene_run() {
   SEED=$(cfg seed $(date +%s)); RANDOM=$SEED
   ROLES=(A B R)
   for r in $ROLES; do
-    { have $r && is_emu $r } || { skip_rows "нужны три эмулятора (A, B, R)" soak; return; }
+    { have $r && is_emu $r } || { skip_rows "needs three emulators (A, B, R)" soak; return; }
     WIFI[$r]=on BLE[$r]=on MARK[$r]=$(journal_mark $r)
   done
   ID=0; local t0=$(date +%s); local GOT=$t0; local END=$(( t0 + MIN * 60 ))

@@ -35,11 +35,11 @@ marks_of() {  # role text [next]
 scene_run() {
   local a=$(cfg peer_A) b=$(cfg peer_B) limit=$(cfg see_s 15) x=c$(( EPOCHSECONDS % 100000 )) n
   if ! attached A B || [[ -z $a || -z $b ]]; then
-    skip_rows "нужны два телефона и --set peer_A=… peer_B=…" chat; return
+    skip_rows "needs two phones and --set peer_A=… peer_B=…" chat; return
   fi
   has_cfg deaf && { set_wifi B off; set_ble B off; }
-  open_chat A "$a" && open_chat B "$b" || { vrow chat FAIL "чат не открылся" - "UI"; return }
-  ui A has @string/chat_input --timeout 5 >/dev/null || { vrow chat FAIL "в поле ввода остался текст" "пустое поле" "UI of A"; return }
+  open_chat A "$a" && open_chat B "$b" || { vrow chat FAIL "the chat did not open" - "UI"; return }
+  ui A has @string/chat_input --timeout 5 >/dev/null || { vrow chat FAIL "text is left in the input field" "an empty field" "UI of A"; return }
 
   say A ${x}one; shows chat-text B ${x}one "B: the text"
   if act A ${x}one @string/chat_reply; then say A ${x}re; fi

@@ -13,6 +13,6 @@ scene_run() {
     jcount journal-$r $d/report-journal.txt '.' ge $(cfg journal_min_lines 1) --source "journal of ${SER[$r]}"
     n=$(python3 $STAND/verdict.py jlines $d/report-journal.txt)
     c=$(command grep -c 'E crash: uncaught' $d/report-journal.txt)
-    (( n > 0 )) && vrow crashes-$r PERSON $c "смотрит человек" "journal /E crash: uncaught/ in $d/report-journal.txt"
+    (( n > 0 )) && vrow crashes-$r PERSON $c "a person looks" "journal /E crash: uncaught/ in $d/report-journal.txt"
   done
 }

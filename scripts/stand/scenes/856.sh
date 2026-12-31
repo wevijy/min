@@ -12,8 +12,8 @@
 # --set mb=17 --set ble_max_s=… (PERSON without it) --set wait_s=3600
 scene_run() {
   local d=$(dir_of A) mb=$(cfg mb 17) wait=$(cfg wait_s 3600) f fifo pid t0 s="" was
-  skip_rows "ПК не совмещает BLE и Wi-Fi в одном узле (min run: --ble или --listen/--auto)" 856-switch
-  if ! on_phones A; then skip_rows "нужен телефон (BLE)" 856-ble; return; fi
+  skip_rows "the PC has no BLE and Wi-Fi in one node (min run: --ble or --listen/--auto)" 856-switch
+  if ! on_phones A; then skip_rows "needs a phone (BLE)" 856-ble; return; fi
   pc_ready 856-ble || return
   f=$OUT/stand-856-${mb}m.bin; gen_file $f $mb
   was=$(wifi_state A); set_wifi A off >/dev/null
@@ -33,7 +33,7 @@ scene_run() {
       sleep 1
     done
   else
-    vrow 856-tap FAIL "кнопки «Скачать» нет за 300 с" "кнопка в чате" "chat dump, @string/file_download"
+    vrow 856-tap FAIL "no Download button in 300 s" "a button in the chat" "chat dump, @string/file_download"
   fi
   exec {fd}>&-
   kill $pid 2>/dev/null; wait $pid 2>/dev/null

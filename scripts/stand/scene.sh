@@ -17,7 +17,7 @@
 #
 # --set overrides a scene's thresholds and instruments, so every scene has an
 # arm that must go red: an unreachable threshold, or `--set journal=<path>`
-# naming a journal that is not there (`FAIL: прибор пуст`).
+# naming a journal that is not there (`FAIL: nothing read`).
 #
 # Personal phones: only Min is touched — its screens while it is
 # on top (ui.py checks that before every dump), its own logcat (`--pid`), its

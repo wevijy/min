@@ -13,10 +13,10 @@
 scene_run() {
   local i m was p items=() b=$(cfg peer_B) n=$(cfg n 8) w=$(cfg wait_s 5) x=m$(( EPOCHSECONDS % 100000 ))
   for i in {1..$n}; do items+=(min-$i); done; items+=(min-after-quiet min-same-process)
-  if ! ble_ready A B || [[ -z $b ]]; then skip_rows "нужны A и B с Bluetooth и --set peer_B=…" $items; return; fi
+  if ! ble_ready A B || [[ -z $b ]]; then skip_rows "needs A and B with Bluetooth and --set peer_B=…" $items; return; fi
   was=$(wifi_state A); m=$(journal_mark B); set_wifi A off >/dev/null
   if [[ -z $(near_secs B "$b" ble $(cfg connect_s 60)) ]]; then
-    for i in $items; do vrow $i FAIL "A не «рядом» у B по Bluetooth" "контроль перед действием" "B Contacts tab"; done
+    for i in $items; do vrow $i FAIL "A is not nearby at B over Bluetooth" "control before the action" "B Contacts tab"; done
   else
     [[ $was == on ]] && wait_jline B 'nearby left .*link=WIFI' "$m" $(cfg leave_s 40)
     p=$(min_pid A)

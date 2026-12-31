@@ -58,7 +58,7 @@ wipe_with() {  # role file words
 scene_run() {
   local a=$(cfg peer_A) b=$(cfg peer_B) x=q$(( EPOCHSECONDS % 100000 )) apk=$OUT/min.apk words wrong size m
   if ! attached A B || [[ -z $a || -z $b ]] || ! is_emu A; then
-    skip_rows "нужны два эмулятора и --set peer_A=… peer_B=…" refuse back away both wipe; return
+    skip_rows "needs two emulators and --set peer_A=… peer_B=…" refuse back away both wipe; return
   fi
   adbs A pull $(sh_ A pm path $PKG | sed -n '1s/^package://p') $apk >/dev/null; judge apk $? eq 0 "A: the installed APK is kept"
   words=$(words_of A); judge words "$(print -r -- $words | wc -w)" eq 24 "A: words of the phrase"

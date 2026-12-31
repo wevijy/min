@@ -21,7 +21,7 @@ metric() {  # role ref -> the number in that row of About
 scene_run() {
   local a=$(cfg peer_A) b=$(cfg peer_B) quiet=$(cfg quiet_s 10) x=b$(( EPOCHSECONDS % 100000 )) m rx tx l
   if ! attached A B || [[ -z $a || -z $b ]]; then
-    skip_rows "нужны два телефона и --set peer_A=… peer_B=…" block 875 866; return
+    skip_rows "needs two phones and --set peer_A=… peer_B=…" block 875 866; return
   fi
   # Both ways before the block: the text sent under it finds a live session.
   m=$(journal_mark A); send_text B "$b" ${x}first

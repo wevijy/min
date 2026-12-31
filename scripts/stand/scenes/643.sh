@@ -17,10 +17,10 @@ CONNECTED='min_node::node: peer connected'
 scene_run() {
   local items=(643-a-to-b 643-b-to-a) r m s txt want=$(cfg hops 1)
   if ! ble_ready A B R; then
-    skip_rows "нужен телефон: A, B и ретранслятор R (ПК не мост BLE↔Wi-Fi: min-cli main.rs:92)" $items
+    skip_rows "needs a phone: A, B and a relay R (the PC is no bridge BLE↔Wi-Fi: min-cli main.rs:92)" $items
     return
   fi
-  if ! has_cfg peer_A || ! has_cfg peer_B; then skip_rows "нужны --set peer_A=… peer_B=…" $items; return; fi
+  if ! has_cfg peer_A || ! has_cfg peer_B; then skip_rows "needs --set peer_A=… peer_B=…" $items; return; fi
   typeset -A was
   for r in A B R; do was[$r]=$(wifi_state $r); done
   set_wifi R on >/dev/null; set_ble R on
@@ -38,7 +38,7 @@ scene_run() {
   for r in A B; do
     local to=$([[ $r == A ]] && echo B || echo A) link=$([[ $r == A ]] && echo WIFI || echo BLE)
     m=$(journal_mark $to); txt="stand643$(date +%s)"
-    send_text $r "$(cfg peer_$r)" $txt || { vrow 643-${(L)r}-to-${(L)to} FAIL "не отправлено" "отправка из чата" "UI of ${SER[$r]}"; continue; }
+    send_text $r "$(cfg peer_$r)" $txt || { vrow 643-${(L)r}-to-${(L)to} FAIL "not sent" "sent from the chat" "UI of ${SER[$r]}"; continue; }
     wait_jline $to "received link=$link hops=" "$m" $(cfg deliver_s 120)
     s=$JSECS
     measure 643-${(L)r}-to-${(L)to} "$s" le deliver_max_s "$to journal 'received link=$link' after $r sent"

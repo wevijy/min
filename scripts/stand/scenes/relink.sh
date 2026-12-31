@@ -8,7 +8,7 @@
 scene_run() {
   local i m was items=()
   for i in {1..$(cfg n 10)}; do items+=(relink-$i); done
-  if ! ble_ready A B; then skip_rows "нужны A и B с Bluetooth" $items; return; fi
+  if ! ble_ready A B; then skip_rows "needs A and B with Bluetooth" $items; return; fi
   was=$(wifi_state A); set_wifi A off >/dev/null
   [[ $(cfg deaf 0) == 1 ]] && set_ble B off
   for i in {1..$(cfg n 10)}; do

@@ -18,7 +18,7 @@ STOPPED='BLE radio stopped'
 LATE='BLE central: (MTU|[A-Z_]+ written|AUTH_RESPONSE|peer connected)'
 scene_run() {
   local i m stop_ms dial_ms f n late caught=0
-  if ! ble_ready A B; then skip_rows "нужен телефон (BLE, A и B)" 641-14a; return; fi
+  if ! ble_ready A B; then skip_rows "needs a phone (BLE, A and B)" 641-14a; return; fi
   typeset -A was
   for r in A B; do was[$r]=$(wifi_state $r); set_wifi $r off >/dev/null; done
   for i in {1..$(cfg n 5)}; do
@@ -27,13 +27,13 @@ scene_run() {
     m=$(journal_mark A)
     set_ble A on
     if ! wait_jline A "$DIAL" "$m" $(cfg connect_s 120); then
-      vrow 641-14a-$i FAIL "нет контроля: '$DIAL' у A" "набор номера перед остановкой" "A journal"
+      vrow 641-14a-$i FAIL "no control: '$DIAL' at A" "dialling before the stop" "A journal"
       continue
     fi
     dial_ms=$(jms $JLINE)
     set_ble A off
     if ! wait_jline A "$STOPPED" "$dial_ms" 15; then
-      vrow 641-14a-$i FAIL "нет строки '$STOPPED' у A" "остановка радио" "A journal"
+      vrow 641-14a-$i FAIL "no line '$STOPPED' at A" "the radio stops" "A journal"
       continue
     fi
     stop_ms=$(jms $JLINE)
@@ -41,14 +41,14 @@ scene_run() {
     f=$(dir_of A)/641-$i.txt
     pull_journal A $f
     if awk -v a=$dial_ms -v b=$stop_ms '$1>a && $1<=b' $f | command grep -q 'BLE central: peer connected'; then
-      vrow 641-14a-$i SKIP "связь поднялась до остановки" "окно рукопожатия не поймано" "A journal between dial and stop"
+      vrow 641-14a-$i SKIP "the link came up before the stop" "the handshake window was missed" "A journal between dial and stop"
       continue
     fi
     caught=$((caught + 1))
     late=$(cfg after_rx "$LATE")
     n=$(awk -v b=$stop_ms '$1>=b' $f | command grep -cE -- "$late")
-    judge 641-14a-$i $n eq 0 "замена (K2, не системный переключатель): A journal /$late/ after '$STOPPED', $(cfg watch_s 15) s"
+    judge 641-14a-$i $n eq 0 "stand-in (K2, not the system switch): A journal /$late/ after '$STOPPED', $(cfg watch_s 15) s"
   done
-  vrow 641-14a PERSON "поймано окон: $caught из $(cfg n 5)" "≥ 1 для вердикта" "A journal"
+  vrow 641-14a PERSON "windows caught: $caught of $(cfg n 5)" "≥ 1 for a verdict" "A journal"
   for r in A B; do [[ -n ${was[$r]} ]] && set_wifi $r ${was[$r]} >/dev/null; set_ble $r on; done
 }

@@ -36,7 +36,7 @@ for line in sys.stdin.read().splitlines():
 scene_run() {
   local d=$(dir_of A) png=$OUT/stand-858.png rc before after shown k
   local items=(858-photo-sent 858-delete 858-figure 858-chat)
-  if ! attached A; then skip_rows "нужен телефон" $items; return; fi
+  if ! attached A; then skip_rows "needs a phone" $items; return; fi
   pc_ready $items || return
   python3 -c '
 import struct, sys, zlib
@@ -47,11 +47,11 @@ open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + c(b"IHDR", struct.pack(">II
   pc_send $d/858-photo.log --image $png --text stand-858 --timeout 120; wait $!; rc=$?
   judge 858-photo-sent $rc eq 0 "min send --image exit code (LXMF proof within 120 s)"
   rm -f $png
-  (( rc == 0 )) || { skip_rows "фото не дошло" 858-delete 858-figure 858-chat; return; }
+  (( rc == 0 )) || { skip_rows "the photo did not come" 858-delete 858-figure 858-chat; return; }
   open_settings A @string/s_data >/dev/null
   before=$(photo_size A)
   if ! ui A tap "$(cfg pc_name)" --scroll 8 --timeout 5 >/dev/null; then
-    vrow 858-delete FAIL "нет строки чата" "$(cfg pc_name)" "Data and storage -> By chat"; to_root A >/dev/null; return
+    vrow 858-delete FAIL "no row of the chat" "$(cfg pc_name)" "Data and storage -> By chat"; to_root A >/dev/null; return
   fi
   sleep 1.5
   for k in video voice document other; do
@@ -66,9 +66,9 @@ for line in open(sys.argv[1], encoding="utf-8"):
     if m and size(m.group(1)):
         print("%d %d" % size(m.group(1))); break' $d/858-sheet.txt)
   if [[ -z $shown ]] || ! ui A tap @string/data_delete_confirm >/dev/null; then
-    vrow 858-delete FAIL "кнопка удаления не найдена" "Delete · …" "$d/858-sheet.txt"; to_root A >/dev/null; return
+    vrow 858-delete FAIL "no delete button" "Delete · …" "$d/858-sheet.txt"; to_root A >/dev/null; return
   fi
-  vrow 858-delete PASS "${shown%% *} B" "показано" "sheet 'Delete · …' of $(cfg pc_name), Photos only, received only"
+  vrow 858-delete PASS "${shown%% *} B" "shown" "sheet 'Delete · …' of $(cfg pc_name), Photos only, received only"
   sleep 3
   after=$(photo_size A)
   print -r -- "before=$before after=$after shown=$shown" > $d/858-sizes.txt

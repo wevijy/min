@@ -20,7 +20,7 @@ kind_files() {  # role kind -> files of that kind on "By type"; 0 when the row i
 }
 scene_run() {
   local d=$(dir_of A) png=$OUT/stand-855.png ogg=$OUT/stand-855.ogg rc k
-  if ! attached A; then skip_rows "нужен телефон" 855-photo-sent 855-voice-sent 855-photos 855-voice; return; fi
+  if ! attached A; then skip_rows "needs a phone" 855-photo-sent 855-voice-sent 855-photos 855-voice; return; fi
   pc_ready 855-photo-sent 855-voice-sent 855-photos 855-voice || return
   python3 - $png <<'PY'
 import struct, sys, zlib

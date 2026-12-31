@@ -50,17 +50,17 @@ STEPS=(
 )
 # What no scene sees; the numbers are tasks.
 PERSON=(
-  "QR камерой: в каждую сторону, 5 с или быстрее (524, 883)"
-  "Голосовое на слух: записать, прослушать, перемотать, ускорить"
-  "Видео на Redmi: картинка идёт, а не только звук (577)"
-  "Bluetooth выключить и включить в шторке, Min не перезапускать (473)"
-  "Унести телефон из зоны связи и вернуть (478)"
-  "Звук уведомления при погашенном экране (831)"
-  "Вибрация есть; выключена в системе — нет (658)"
-  "Замок Min и сканер отпечатка (623)"
-  "Резервная копия через системное окно, на Redmi — в «Загрузки/Min» (904)"
-  "Перезагрузить телефон, Min не открывать, написать ему (895)"
-  "«Удалить все данные» — последним и только нарочно (879)"
+  "QR by camera: each way, 5 s or faster (524, 883)"
+  "Voice by ear: record, play, seek, speed up"
+  "Video on the Redmi: the picture moves, not only the sound (577)"
+  "Bluetooth off and on from the shade, Min not restarted (473)"
+  "Carry a phone out of reach and back (478)"
+  "The sound of a notification with the screen off (831)"
+  "It vibrates; not when the system has it off (658)"
+  "Min's lock and the fingerprint reader (623)"
+  "Backup through the system window, on the Redmi into Download/Min (904)"
+  "Reboot a phone, do not open Min, write to it (895)"
+  '"Delete all data", last and only on purpose (879)'
 )
 
 [[ ${1:-} == list ]] && { for s in $STEPS; do echo "${s%%|*}"; done; exit 0; }
@@ -77,9 +77,9 @@ while (( $# )); do
     *) echo "unknown argument: $1"; exit 2 ;;
   esac
 done
-(( ${#SERIALS} )) || { echo "нужны --serial A=… и --serial B=…"; exit 2; }
+(( ${#SERIALS} )) || { echo "needs --serial A=… and --serial B=…"; exit 2; }
 for n in ${(s:,:)${ONLY}} ${(s:,:)${SKIP}}; do
-  [[ -z $n || -n ${(M)STEPS:#$n\|*} ]] || { echo "нет такого шага: $n"; exit 2; }
+  [[ -z $n || -n ${(M)STEPS:#$n\|*} ]] || { echo "no such step: $n"; exit 2; }
 done
 OUT=${OUT:-target/stand/$(date +%Y%m%d-%H%M%S)-run}
 mkdir -p $OUT; OUT=${OUT:A}
@@ -100,7 +100,7 @@ for step in $STEPS; do
   $STAND/scene.sh $scene $SERIALS $own $SETS $apk --out $OUT/$name > $OUT/$name.log 2>&1
   rc=$?
   print -r -- "$name	$rc	$(printf '%.0f' $(( EPOCHREALTIME - t )))" >> $OUT/steps.tsv
-  echo "$name: exit $rc, $(tail -n 5 $OUT/$name.log | command grep -m1 'пунктов' || echo 'вердикта нет')"
+  echo "$name: exit $rc, $(tail -n 5 $OUT/$name.log | command grep -m1 ' items: ' || echo 'no verdict')"
 done
 printf '%s\n' $PERSON > $OUT/person.txt
 python3 $STAND/verdict.py report $OUT $(printf '%.0f' $(( EPOCHREALTIME - t0 )))

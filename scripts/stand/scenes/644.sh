@@ -37,7 +37,7 @@ scene_run() {
   for r in ${(ko)SER}; do
     d=$(dir_of $r)
     open_settings $r @string/s_about >/dev/null; was=$(ui $r state @string/about_glass_probe --scroll 4)
-    if [[ -z $was || $was == NO* ]]; then vrow 644-$r SKIP "нет пробы стекла (не debug-сборка?)" - "About"; continue; fi
+    if [[ -z $was || $was == NO* ]]; then vrow 644-$r SKIP "no glass probe (not a debug build?)" - "About"; continue; fi
     for arm in glass probe; do
       open_settings $r @string/s_about >/dev/null
       ui $r toggle @string/about_glass_probe $([[ $arm == probe ]] && echo on || echo off) --scroll 4 >/dev/null
@@ -49,13 +49,13 @@ scene_run() {
       sh_ $r dumpsys gfxinfo $PKG > $d/gfx-$arm.txt
       [[ $(ui $r fg) == 1 ]] && adbs $r exec-out screencap -p > $d/644-$arm.png
       read total pct p90 <<< "$(gfx $d/gfx-$arm.txt)"
-      if [[ -z $total || $total == 0 ]]; then vrow 644-$arm-$r FAIL "прибор пуст" "кадры > 0" "gfxinfo $d/gfx-$arm.txt"
-      else vrow 644-$arm-$r PERSON "janky ${pct}% p90 ${p90} ms of $total" "смотрит человек" "gfxinfo $d/gfx-$arm.txt"; jank[$arm]=$pct; fi
+      if [[ -z $total || $total == 0 ]]; then vrow 644-$arm-$r FAIL "nothing read" "frames > 0" "gfxinfo $d/gfx-$arm.txt"
+      else vrow 644-$arm-$r PERSON "janky ${pct}% p90 ${p90} ms of $total" "a person looks" "gfxinfo $d/gfx-$arm.txt"; jank[$arm]=$pct; fi
     done
     if [[ -n ${jank[glass]-} && -n ${jank[probe]-} ]]; then
       judge 644-delta-$r $(printf '%.2f' $(( ${jank[glass]} - ${jank[probe]} ))) le $(cfg jank_delta_max 5) "janky % glass − probe"
-    else vrow 644-delta-$r FAIL "прибор пуст" "≤ $(cfg jank_delta_max 5)" "gfxinfo"; fi
-    vrow 644-visible-$r PERSON "$d/644-glass.png" "стекло видно?" "screenshot (FLAG_SECURE may black it out)"
+    else vrow 644-delta-$r FAIL "nothing read" "≤ $(cfg jank_delta_max 5)" "gfxinfo"; fi
+    vrow 644-visible-$r PERSON "$d/644-glass.png" "is the glass visible?" "screenshot (FLAG_SECURE may black it out)"
     open_settings $r @string/s_about >/dev/null; ui $r toggle @string/about_glass_probe $was --scroll 4 >/dev/null; to_root $r >/dev/null
     unset jank; typeset -A jank
   done

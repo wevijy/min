@@ -11,17 +11,17 @@
 # a person (what "does not work" shows is not named by the run sheet).
 scene_run() {
   if ! has_cfg link; then
-    skip_rows "нет крючка: ссылка только в буфере обмена (NfcExchangeViewModel.kt:383)" link-first link-second
+    skip_rows "no hook: the link is only on the clipboard (NfcExchangeViewModel.kt:383)" link-first link-second
     return
   fi
   local r=B; have B || r=A
   sh_ $r am start -a android.intent.action.VIEW -d "'$(cfg link)'" $PKG >/dev/null; sleep 3
   if ui $r tap @string/intro_link_confirm_add --timeout 15 >/dev/null && ui $r has @string/intro_link_confirmed --timeout 15 >/dev/null; then
-    vrow link-first PASS "добавлен" "intro_link_confirmed" "dump of ${SER[$r]}"
+    vrow link-first PASS "added" "intro_link_confirmed" "dump of ${SER[$r]}"
   else
-    vrow link-first FAIL "нет подтверждения" "intro_link_confirmed" "dump of ${SER[$r]}"
+    vrow link-first FAIL "no confirmation" "intro_link_confirmed" "dump of ${SER[$r]}"
   fi
   sh_ $r am start -a android.intent.action.VIEW -d "'$(cfg link)'" $PKG >/dev/null; sleep 5
   ui $r dump > $(dir_of $r)/link-second.txt
-  vrow link-second PERSON "$(dir_of $r)/link-second.txt" "второй раз не срабатывает" "dump"
+  vrow link-second PERSON "$(dir_of $r)/link-second.txt" "the second time does nothing" "dump"
 }
