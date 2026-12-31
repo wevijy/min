@@ -29,12 +29,12 @@ import uniffi.min_ffi.NodeServerLogin
 import uniffi.min_ffi.nodeServerKey
 
 /**
- * TASK-877: whether `deploy/install.sh` has a signed release to download.
- * While it has none, every installation ends in [NodeSetupProblem.NO_RELEASE],
- * and the form says so before anything is typed. `NodeReleaseFlagTest` compares
- * this with the script, so the first release cannot forget it.
+ * TASK-877: whether `deploy/install.sh` names a release to download and its keys.
+ * Without them every installation ends in [NodeSetupProblem.NO_RELEASE], and the
+ * form says so before anything is typed. `NodeSetupTest` compares this with the
+ * script.
  */
-const val NODE_RELEASE_PUBLISHED = false
+const val NODE_RELEASE_PUBLISHED = true
 
 /** The port `sshd` listens on unless its owner moved it. */
 const val SSH_PORT = 22

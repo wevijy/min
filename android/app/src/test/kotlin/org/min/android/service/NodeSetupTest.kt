@@ -395,12 +395,12 @@ class NodeSetupTest {
         assertNull(savedNodeOf(listOf(named.replace("24123", "443")), TEST_NODE_LINK))
     }
 
-    /** The note "nothing to install yet" goes with the first release, not later. */
+    /** The note "nothing to install yet" is there exactly while the installer has nothing to download. */
     @Test
     fun the_release_flag_agrees_with_the_installer() {
         val script = generateSequence(File("").absoluteFile) { it.parentFile }
             .map { File(it, "deploy/install.sh") }.first { it.isFile }.readText()
-        val defaults = Regex("""^RELEASE_(URL|KEY)="\$\{MIN_NODE_\1:-(.*)\}"$""", RegexOption.MULTILINE)
+        val defaults = Regex("""^RELEASE_(URL|KEY)="\$\{MIN_NODE_\1-(.*)\}"$""", RegexOption.MULTILINE)
             .findAll(script).map { it.groupValues[2] }.toList()
         assertEquals("the installer's defaults are not where they were", 2, defaults.size)
         assertEquals(defaults.all { it.isNotEmpty() }, NODE_RELEASE_PUBLISHED)
