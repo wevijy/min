@@ -381,7 +381,7 @@ private fun BackupGateDialog(
     }
     fun promptBiometric() {
         val activity = ctx as? FragmentActivity ?: run {
-            Timber.w("ID-GATE: biometric ctx is not FragmentActivity — PIN fallback")
+            Timber.w("phrase gate: biometric ctx is not FragmentActivity — PIN fallback")
             return
         }
         val prompt = BiometricPrompt(

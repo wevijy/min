@@ -196,11 +196,11 @@ class AnchorStart(private val tags: AnchorTags, private val aliases: AnchorAlias
 
     suspend fun check(identity: String, file: AnchorFile): AnchorVerdict {
         if (tags.lost()) {
-            Timber.e("TASK-782: the anchor tag key is gone beside its anchors; their accounts read as rolled back")
+            Timber.e("rollback anchor: the tag key is gone beside its anchors; their accounts read as rolled back")
             tags.rekey()
         }
         runCatching { KeystoreAnchorKeys.moveNamedAliases(tags::tag, aliases) }
-            .onFailure { Timber.w(it, "TASK-782: anchor aliases named by an account not moved") }
+            .onFailure { Timber.w(it, "rollback anchor: aliases named by an account not moved") }
         val tag = tags.tag(identity)
         val keys = KeystoreAnchorKeys(identity, tag, aliases)
         val debt = tags.debt()
@@ -298,7 +298,7 @@ class KeystoreAnchorKeys(
     override fun create(generation: Long) {
         val alias = prefix + generation
         aliases.generate(alias)
-        check(aliases.contains(alias)) { "TASK-782: anchor key $generation not in the Keystore" }
+        check(aliases.contains(alias)) { "rollback anchor: key $generation not in the Keystore" }
     }
 
     override fun delete(generation: Long) {

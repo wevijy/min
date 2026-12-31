@@ -42,7 +42,7 @@ class ProfilePhotoStore(
         val file = at?.takeIf { it.isFile } ?: return null
         val opened = runCatching { sealer.unseal(file.readText()) }.getOrNull()
         if (opened == null) {
-            Timber.w("TASK-402: the full profile photo does not open; read as none")
+            Timber.w("the full profile photo does not open; read as none")
             return null
         }
         return runCatching { Base64.getDecoder().decode(opened) }.getOrNull()
@@ -73,7 +73,7 @@ class ProfilePhotoStore(
             val part = File(dir, "${file.name}.part")
             part.writeText(sealer.seal(Base64.getEncoder().encodeToString(bytes)))
             check(part.renameTo(file)) { "rename failed" }
-        }.onFailure { Timber.w(it, "TASK-402: full profile photo not written") }.isSuccess
+        }.onFailure { Timber.w(it, "full profile photo not written") }.isSuccess
     }
 
     /** Forget [id]'s photo and its large one. */

@@ -133,7 +133,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             runCatching { app.nodeRepository.requestContactPhotoLarge(peer) }
-                .onFailure { Timber.w(it, "TASK-830: requestContactPhotoLarge failed") }
+                .onFailure { Timber.w(it, "requestContactPhotoLarge failed") }
         }
     }
 
@@ -141,7 +141,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private fun onContactPhotoLarge(peer: String, version: ByteArray, photo: ByteArray) {
         val full = _state.value.peerPhotos[peer]
         if (full == null || !fullPhotoHash(full).contentEquals(version)) {
-            Timber.w("TASK-830: a large photo of another version; dropped")
+            Timber.w("a large contact photo of another version; dropped")
             return
         }
         val app = getApplication<MinApp>()

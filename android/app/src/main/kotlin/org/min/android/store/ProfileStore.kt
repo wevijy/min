@@ -110,7 +110,7 @@ class ProfileStore(private val prefs: ContactPrefs) {
     private fun tagSecret(): ByteArray? = secret ?: synchronized(SECRET_TURN) {
         val held = prefs.getString(MinApp.KEY_PROFILE_TAG_SECRET)
         if (held == null && MinApp.KEY_PROFILE_TAG_SECRET in prefs.keys()) {
-            Timber.w("TASK-773: the profile tag secret does not open; the profile reads as unset")
+            Timber.w("the profile tag secret does not open; the profile reads as unset")
             return null
         }
         if (held == null) {

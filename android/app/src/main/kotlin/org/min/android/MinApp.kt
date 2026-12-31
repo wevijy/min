@@ -930,7 +930,7 @@ class MinApp : Application() {
         val api = _nodeApi ?: return
         sec9Scope.launch {
             runCatching { if (photo != null) api.setProfilePhoto(photo, large) else api.clearProfilePhoto() }
-                .onFailure { Timber.w(it, "TASK-402: setProfilePhoto failed") }
+                .onFailure { Timber.w(it, "setProfilePhoto failed") }
         }
     }
 
@@ -947,13 +947,13 @@ class MinApp : Application() {
             val mine = photos.photo(id)
             if (mine != null) {
                 runCatching { api.setProfilePhoto(mine, photos.large(id)) }
-                    .onFailure { Timber.w(it, "TASK-402: setProfilePhoto failed") }
+                    .onFailure { Timber.w(it, "setProfilePhoto failed") }
             }
             val held = ContactPhotoStore.of(this@MinApp)
             for (peer in peers) {
                 val hash = held.hash(peer) ?: continue
                 runCatching { api.contactPhotoHeld(peer, hash) }
-                    .onFailure { Timber.w(it, "TASK-402: contactPhotoHeld failed") }
+                    .onFailure { Timber.w(it, "contactPhotoHeld failed") }
             }
         }
     }

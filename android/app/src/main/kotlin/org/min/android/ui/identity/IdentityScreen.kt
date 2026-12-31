@@ -246,7 +246,7 @@ private fun ProfileSection(
                 AvatarEncoding.Unreadable -> R.string.profile_photo_unreadable
                 AvatarEncoding.TooBig -> R.string.profile_photo_too_big
             }
-            if (micro is AvatarEncoding.Fits && full == null) Timber.w("TASK-402: no full photo under the ceiling")
+            if (micro is AvatarEncoding.Fits && full == null) Timber.w("no full profile photo under the ceiling")
         }
     }
     // No photo yet: straight to the picker; with one, the choice of two.

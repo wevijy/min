@@ -78,7 +78,7 @@ object AppLockSealer : ByteSealer {
             )
             cipher.doFinal(ct)
         } catch (e: Exception) {
-            Timber.w(e, "APPLOCK: unseal failed, treating as no-PIN")
+            Timber.w(e, "app lock: unseal failed, treating as no-PIN")
             null
         }
     }

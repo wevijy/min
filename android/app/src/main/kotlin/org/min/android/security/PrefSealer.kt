@@ -204,7 +204,7 @@ object PrefSealer : ValueSealer {
         cipher.doFinal(ct).toString(Charsets.UTF_8)
     } catch (e: Exception) {
         // A broken / foreign / truncated blob: we do not brick the book — log + null.
-        Timber.w(e, "SEC-1c: unseal failed, treating contact as missing")
+        Timber.w(e, "contact: unseal failed, treating it as missing")
         null
     }
 }

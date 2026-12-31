@@ -2,7 +2,7 @@
 # Messages to a minimised Min, over Bluetooth alone (TASK-887): Min at A goes
 # home, B writes n (8) texts gap_s (3) apart, then one more after quiet_s (45)
 # without traffic. A notifies of each within wait_s (5), and A's process is the
-# one that was minimised. The line is `MSGR-NOTIFY`: with the store locked in
+# one that was minimised. The line is `notification: missed=`: with the store locked in
 # the background the texts wait in the spool, and `app_recv: received` comes
 # only once Min is opened.
 # The first text waits until B has noticed that A's Wi-Fi is gone (about 20 s):
@@ -25,7 +25,7 @@ scene_run() {
     for i in {1..$((n + 1))}; do
       (( i > n )) && sleep $(cfg quiet_s 45)
       m=$(journal_mark A); send_text B "$b" $x-$i
-      wait_jline A 'MSGR-NOTIFY: missed=' "$m" $w
+      wait_jline A 'notification: missed=' "$m" $w
       judge $items[$i] "$JSECS" le $w "A journal, notification of B's text while Min at A is minimised"
       sleep $(cfg gap_s 3)
     done

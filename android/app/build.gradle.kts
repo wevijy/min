@@ -41,7 +41,7 @@ val cargoVersion: String = run {
         .find(src.readText())
         ?.let { "${it.groupValues[1]}.${it.groupValues[2]}.${it.groupValues[3]}" }
         ?: throw GradleException(
-            "VERSION-DRIFT: version not found in ${src.path}. " +
+            "Product version not found in ${src.path}. " +
                 "The [workspace.package] section was renamed or moved — fix " +
                 "this parser, otherwise the APK version will silently drift from Rust again.",
         )
@@ -56,7 +56,7 @@ val cargoVersion: String = run {
 val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull()
     ?: cargoVersion.split(".").map(String::toInt).let { (maj, min, pat) ->
         require(min < 100 && pat < 100) {
-            "VERSION-DRIFT: minor/patch ≥ 100 do not fit the versionCode scheme " +
+            "minor/patch ≥ 100 do not fit the versionCode scheme " +
                 "(major*10000 + minor*100 + patch), version $cargoVersion"
         }
         maj * 10000 + min * 100 + pat
@@ -92,7 +92,7 @@ val rustAddressLen: Int = run {
     val match = Regex("""pub\s+const\s+ADDRESS_LEN\s*:\s*usize\s*=\s*(\d+)\s*;""")
         .find(src.readText())
         ?: throw GradleException(
-            "WIDTH-DRIFT: ADDRESS_LEN not found in ${src.path}. " +
+            "ADDRESS_LEN not found in ${src.path}. " +
                 "The constant was renamed or moved — fix this parser, " +
                 "otherwise the Kotlin side will silently drift from Rust again.",
         )
@@ -116,7 +116,7 @@ val rustRoleWireBytes: String = run {
         RegexOption.DOT_MATCHES_ALL,
     ).find(text)?.groupValues?.get(1)
         ?: throw GradleException(
-            "ROLE-DRIFT: `Role::to_u8` not found in ${src.path}. The function " +
+            "`Role::to_u8` not found in ${src.path}. The function " +
                 "was renamed or moved — fix this parser, otherwise the role byte " +
                 "will silently drift from Rust again.",
         )
@@ -124,7 +124,7 @@ val rustRoleWireBytes: String = run {
         .map { "${it.groupValues[1]}=${it.groupValues[2]}" }
         .toList()
     if (pairs.isEmpty()) {
-        throw GradleException("ROLE-DRIFT: the body of `Role::to_u8` yielded no match branches (${src.path})")
+        throw GradleException("The body of `Role::to_u8` yielded no match branches (${src.path})")
     }
     pairs.joinToString(",")
 }
@@ -217,7 +217,7 @@ android {
                 applicationIdSuffix = ".debugsigned"
                 versionNameSuffix = "-DEBUGSIGNED-DO-NOT-DISTRIBUTE"
                 project.logger.warn(
-                    "RELEASE-APK-DEBUG-SIGNED: keystore.properties not found " +
+                    "keystore.properties not found " +
                         "(${keystorePropsFile.path}) — release APK is signed with the " +
                         "DEBUG key. The artifact is marked " +
                         "applicationId=.debugsigned / versionName=-DEBUGSIGNED-" +
@@ -391,7 +391,7 @@ val forbiddenHttpClientLibraries = listOf(
 
 val checkNoHttpClientLibraries by tasks.registering {
     group = "verification"
-    description = "PROD-ANDROID-FGS #3: fails if a third-party HTTP client (not HTTPS-only) " +
+    description = "Fails if a third-party HTTP client (not HTTPS-only) " +
         "library is linked into debugRuntimeClasspath."
     // Security gate, not a build optimisation — UP-TO-DATE must not stay silent
     // about a new classpath (see the general barrier about green on the previous cache).
@@ -420,7 +420,7 @@ val checkNoHttpClientLibraries by tasks.registering {
             }
         if (hits.isNotEmpty()) {
             throw GradleException(
-                "PROD-ANDROID-FGS #3: in debugRuntimeClasspath an HTTP client " +
+                "debugRuntimeClasspath contains an HTTP client " +
                     "library: ${hits.joinToString { "${it.group}:${it.name}:${it.version}" }}. " +
                     "network_security_config allows cleartext to arbitrary node IPs as " +
                     "a safety net against a BUG IN OUR CODE (Min traffic is encrypted by its own layer regardless " +

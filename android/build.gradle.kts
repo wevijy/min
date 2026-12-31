@@ -87,7 +87,7 @@ allprojects {
                 val flavor = version.substringAfter('-', "")
                 val keepsFlavor = flavor in guavaFlavors && floor.substringAfter('-', "") in guavaFlavors
                 useVersion(if (keepsFlavor) "${floor.substringBefore('-')}-$flavor" else floor)
-                because("security floor, see TASK-178")
+                because("security floor: older versions have known vulnerabilities")
             }
         }
     }

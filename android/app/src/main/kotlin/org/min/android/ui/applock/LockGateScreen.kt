@@ -131,7 +131,7 @@ fun LockGateScreen(
                 val ok = try {
                     vault.verify(pin)
                 } catch (e: PrefsWriteFailed) {
-                    Timber.w(e, "APPLOCK: attempt refused, the counter was not written")
+                    Timber.w(e, "app lock: attempt refused, the counter was not written")
                     writeFailed = true
                     pin = ""
                     return@launch
@@ -165,7 +165,7 @@ fun LockGateScreen(
         // (the button/keypad remain). The path itself is not verified on the device
         // (there is no enrolled fingerprint on the emulator) — an honest boundary.
         val activity = ctx as? FragmentActivity ?: run {
-            Timber.w("APPLOCK: biometric ctx is not FragmentActivity — PIN fallback")
+            Timber.w("app lock: biometric ctx is not FragmentActivity — PIN fallback")
             return
         }
         val prompt = BiometricPrompt(
@@ -328,7 +328,7 @@ fun LockGateScreen(
                         vault.forgotPinReset()
                         true
                     } catch (e: PrefsWriteFailed) {
-                        Timber.w(e, "APPLOCK: PIN reset refused by the disk")
+                        Timber.w(e, "app lock: PIN reset refused by the disk")
                         writeFailed = true
                         false
                     }

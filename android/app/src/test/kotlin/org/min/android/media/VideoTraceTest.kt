@@ -72,7 +72,7 @@ class VideoTraceTest {
         assertTrue(lines[1], lines[1].contains("H264 profile 100 level 31") && lines[1].contains("1280x720"))
         assertTrue(lines[2], lines[2].contains("first frame at 41000 ms"))
         assertTrue(lines[4], lines[4].contains("rendered 0, dropped 7"))
-        assertTrue("every line is tagged", lines.all { it.startsWith("TASK-577 ") })
+        assertTrue("every line is tagged", lines.all { it.startsWith("video ") })
     }
 
     /**

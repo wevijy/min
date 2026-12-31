@@ -1262,7 +1262,7 @@ class MinService : Service() {
             return
         }
         Timber.i(
-            "MSGR-NOTIFY: missed=%d from %d chat(s), level=%s, lock=%b",
+            "notification: missed=%d from %d chat(s), level=%s, lock=%b",
             chats.sumOf { it.count },
             chats.size,
             level,

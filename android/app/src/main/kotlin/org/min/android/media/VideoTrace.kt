@@ -29,7 +29,7 @@ internal class VideoTrace : AnalyticsListener {
         initializationDurationMs: Long,
     ) {
         Timber.i(
-            "TASK-577 video decoder %s %s (init %d ms)",
+            "video decoder %s %s (init %d ms)",
             DecoderKind.of(decoderName),
             DecoderVendor.of(decoderName),
             initializationDurationMs,
@@ -42,7 +42,7 @@ internal class VideoTrace : AnalyticsListener {
         decoderReuseEvaluation: DecoderReuseEvaluation?,
     ) {
         Timber.i(
-            "TASK-577 video format %s profile %d level %d %dx%d %.1f fps, %d bit/s",
+            "video format %s profile %d level %d %dx%d %.1f fps, %d bit/s",
             VideoCodec.of(format.sampleMimeType),
             AvcProfile.profileOf(format.codecs),
             AvcProfile.levelOf(format.codecs),
@@ -54,19 +54,19 @@ internal class VideoTrace : AnalyticsListener {
     }
 
     override fun onRenderedFirstFrame(eventTime: AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) {
-        Timber.i("TASK-577 video first frame at %d ms of the media", eventTime.currentPlaybackPositionMs)
+        Timber.i("video first frame at %d ms of the media", eventTime.currentPlaybackPositionMs)
     }
 
     override fun onVideoSizeChanged(eventTime: AnalyticsListener.EventTime, videoSize: VideoSize) {
-        Timber.i("TASK-577 video size %dx%d", videoSize.width, videoSize.height)
+        Timber.i("video size %dx%d", videoSize.width, videoSize.height)
     }
 
     override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
-        Timber.w("TASK-577 video dropped %d frames in %d ms", droppedFrames, elapsedMs)
+        Timber.w("video dropped %d frames in %d ms", droppedFrames, elapsedMs)
     }
 
     override fun onVideoCodecError(eventTime: AnalyticsListener.EventTime, videoCodecError: Exception) {
-        Timber.w(videoCodecError, "TASK-577 video codec error")
+        Timber.w(videoCodecError, "video codec error")
     }
 
     override fun onVideoDisabled(
@@ -75,7 +75,7 @@ internal class VideoTrace : AnalyticsListener {
     ) {
         decoderCounters.ensureUpdated()
         Timber.i(
-            "TASK-577 video done: rendered %d, dropped %d, skipped %d, decoder inits %d",
+            "video done: rendered %d, dropped %d, skipped %d, decoder inits %d",
             decoderCounters.renderedOutputBufferCount,
             decoderCounters.droppedBufferCount,
             decoderCounters.skippedOutputBufferCount,

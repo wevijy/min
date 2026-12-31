@@ -89,7 +89,7 @@ object IdentityDek {
             .putString(PREF_DEK_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
             .putString(PREF_DEK_CT, Base64.encodeToString(ct, Base64.NO_WRAP))
             .commit()
-        check(written) { "SEC-1 DEK blob was not written to disk" }
+        check(written) { "DEK blob was not written to disk" }
     }
 
     @Synchronized
@@ -112,7 +112,7 @@ object IdentityDek {
                 requiresPassphrase = requiresPassphrase,
             ),
         ) {
-            "SEC-1 DEK blob is missing while identity files exist " +
+            "DEK blob is missing while identity files exist " +
                 "without the recovery-logout flag — inconsistent state " +
                 "(broken logout). Refusing to generate a new DEK " +
                 "(otherwise sealed identity/messages.db would be unreadable forever)."

@@ -39,7 +39,7 @@ scene_run() {
   m=$(journal_mark A); send_text B "$b" ${x}no
   wait_jline A 'app_recv: received' "$m" 60; judge block-came "$JSECS" le 60 "journal A: B's text is in (control)"
   sleep $quiet
-  judge block-quiet "$(( $(lines_after A $m MSGR-NOTIFY) + $(ui A count ${x}no) ))" eq 0 "A: neither a notification nor a row in Chats in $quiet s"
+  judge block-quiet "$(( $(lines_after A $m 'notification: missed=') + $(ui A count ${x}no) ))" eq 0 "A: neither a notification nor a row in Chats in $quiet s"
   sh_ A am start -a android.intent.action.VIEW -d "'$l'" $PKG >/dev/null
   ui A tap @string/intro_link_confirm_add --timeout 4 >/dev/null
   ui A has @string/intro_link_blocked --timeout 8 >/dev/null; judge 863-refused $? eq 0 "A: the link of a blocked contact is refused"
@@ -56,7 +56,7 @@ scene_run() {
   m=$(journal_mark B); send_text A "$a" ${x}yes
   wait_jline B 'app_recv: received' "$m" 60; judge block-after-to "$JSECS" le 60 "journal B: A's text after the new exchange"
   m=$(journal_mark A); send_text B "$b" ${x}too
-  wait_jline A 'MSGR-NOTIFY|app_recv: received' "$m" 60; judge block-after-from "$JSECS" le 60 "journal A: B's text after the new exchange"
+  wait_jline A 'notification: missed=|app_recv: received' "$m" 60; judge block-after-from "$JSECS" le 60 "journal A: B's text after the new exchange"
 
   send_text A "$a" ${x}count; sleep 2
   open_settings A @string/s_about >/dev/null; ui A has @string/about_metric_rx --timeout 5 >/dev/null
