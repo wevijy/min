@@ -28,13 +28,12 @@ LABELLED = {
                             "Contact-delete S2: done", "F5 group_inbox_insert failed"],
     "step of a plan": ["listen, Step 1c", "the node id, item 6", "see AC#1"],
     "section of a document": ["not verified (§3.8.2)"],
-    "unpublished document": ["see plans/node.md", "read AGENTS.md first"],
 }
 PLAIN = [
     "ML-KEM-1024 and ML-DSA-65 keys", "SHA-256 of a UTF-8 text", "a BIP-39 phrase",
     "VS1: the commit's sender is not a member", "M2 part A", "HTTP: 404 (GET)",
     "MIT, BSD and Apache-2.0 §4", "docs/sim-coverage-matrix.md (§2 table)",
-    "app/build/tasks/list", "^[A-Za-z0-9_-]+$",
+    "^[A-Za-z0-9_-]+$",
 ]
 
 

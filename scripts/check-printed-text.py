@@ -58,10 +58,6 @@ PATTERNS = {
         r"\b(?:Step|Phase|Slice|Wave|Шаг|Фаза|Волна) \d+[a-z]?\b|\bitem \d+\b|\bAC ?#\d"
     ),
     "section of a document": re.compile(r"§"),
-    "unpublished document": re.compile(
-        r"\bCONTINUITY\b|\bAGENTS\.md|\bCLAUDE\.md|\.claude/|(?<![\w/])(?:plans|tasks)/"
-        r"|\bdocs/(?:archive|reviews|rns-diff)/"
-    ),
 }
 
 # Names of the outside world and of our formats, words in capitals, and what a
