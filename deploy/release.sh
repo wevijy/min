@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# TASK-876: a whole release in one run, as a directory to upload.
+# A whole release in one run, as a directory to upload.
 #
 #   deploy/release.sh OUT_DIR KEYS_DIR
 #
@@ -11,7 +11,7 @@
 # KEYS_DIR comes from deploy/release-keys.sh. JOBS=N limits the compile jobs.
 set -euo pipefail
 
-[ $# -eq 2 ] || { sed -n '3,12p' "$0" >&2; exit 2; }
+[ $# -eq 2 ] || { sed -n '3,11p' "$0" >&2; exit 2; }
 OUT="$1" KEYS="$2"
 ARCHES="x86_64 aarch64"
 JOBS="${JOBS:-$(( ($(nproc) + 1) / 2 ))}"

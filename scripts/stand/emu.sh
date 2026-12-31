@@ -1,6 +1,6 @@
 #!/usr/bin/env zsh
 # SPDX-License-Identifier: Apache-2.0
-# The emulator stand (TASK-821): 2-3 emulators that reach each other over
+# The emulator stand: 2-3 emulators that reach each other over
 # Wi-Fi and over Bluetooth, ready for scripts/stand/scene.sh.
 #
 # usage: scripts/stand/emu.sh up [N]          boot N (2) emulators, ports 5560, 5562, 5564
@@ -17,7 +17,7 @@
 # and exchange GATT like phones side by side. It has no distance, no loss and
 # no vendor stack, so a PASS here does not replace the phone run.
 # `hello` gives every pair a chat for the scenes that send into one; the mark
-# "nearby" does not need it (TASK-860), and `near` checks that.
+# "nearby" does not need it, and `near` checks that.
 # The emulators run `-read-only` off one AVD: everything in them, the accounts
 # included, is gone after `down`.
 # Except the ports in STAND_KEEP: each boots off its own writable copy of the AVD

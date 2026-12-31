@@ -74,7 +74,7 @@ def main() -> None:
     REQ_ID = trunc(b"/status:fixed-request-id-seed")
 
     root = {
-        "_doc": "G8 REQUEST/RESPONSE payloads — byte-exact vs RNS Link.request/response.",
+        "_doc": "REQUEST/RESPONSE payloads — byte-exact vs RNS Link.request/response.",
         "rns_version": getattr(RNS, "__version__", "unknown"),
         "request_context": RNS.Packet.REQUEST,    # 0x09
         "response_context": RNS.Packet.RESPONSE,  # 0x0A

@@ -70,7 +70,7 @@ def vec(label: str, link_id_hex: str, seed_label: bytes) -> dict:
 
 def main() -> None:
     root = {
-        "_doc": "G7 LINK_IDENTIFY proof_data golden — byte-exact vs RNS.Link.identify (Link.py:459-475).",
+        "_doc": "LINK_IDENTIFY proof_data golden — byte-exact vs RNS.Link.identify (Link.py:459-475).",
         "rns_version": getattr(RNS, "__version__", "unknown"),
         "linkidentify_context": RNS.Packet.LINKIDENTIFY,  # 0xFB
         "pubkey_len": 64,

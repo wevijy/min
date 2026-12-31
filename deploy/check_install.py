@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""TASK-876 acceptance of install.sh, run by hand (not in the gate: it needs
-the server image and starts containers with systemd inside).
+"""Acceptance of install.sh, run by hand.
+
+Not in the gate: it needs the server image and starts containers with systemd
+inside.
 
     podman build -f deploy/Containerfile -t min-node .
     python3 deploy/check_install.py [--image localhost/min-node:latest] [SCENE ...]

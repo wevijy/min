@@ -192,7 +192,7 @@ def main() -> int:
     if over_fail:
         print(
             f"check-compose-registers: FAIL — {len(over_fail)} method(s) at >= {FAIL_THRESHOLD} registers "
-            f"(hard ART ceiling is 256, see FT-QR-STARTCHAT-CRASH). Extract a private sub-@Composable to shed registers.",
+            f"(a screen above 256 has crashed as it opened: ART rejected the method). Extract a private sub-@Composable to shed registers.",
             file=sys.stderr,
         )
         return 1

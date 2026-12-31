@@ -150,7 +150,7 @@ if __name__ == "__main__":
             "Message-stamp lives INSIDE the msgpack payload as element [4]. "
             "LXMessage.pack signs the 4-element payload, then appends the "
             "stamp and packs 5 elements onto the wire (LXMessage.py:359-383). "
-            "unpack_from_bytes strips payload[4] and RE-PACKS payload[:4] "
+            "unpack_from_bytes strips payload[4] and packs payload[:4] again "
             "before hashing (LXMessage.py:743-753). Verifying over raw "
             "wire[96:] therefore rejects every stamped LXMF message."
         ),

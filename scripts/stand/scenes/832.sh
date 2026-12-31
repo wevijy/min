@@ -39,6 +39,6 @@ n = sum(1 for l in open(sys.argv[1], encoding="utf-8", errors="replace")
         if re.match(r"^(\d+) ", l) and int(l.split()[0]) > int(sys.argv[2]) and "min_service=" in l)
 print(n)
 PY
-)" "строка отказа при остановке" "A journal /min_service=/ (TASK-832 AC#1)"
+)" "строка отказа при остановке" "A journal /min_service=/"
   for r in A B; do [[ -n ${was[$r]} ]] && set_wifi $r ${was[$r]} >/dev/null; done
 }

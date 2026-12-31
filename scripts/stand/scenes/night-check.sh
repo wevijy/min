@@ -54,7 +54,7 @@ scene_run() {
   sh_ A dumpsys batterystats $PKG > $d/morning-batterystats.txt
   sh_ A "dumpsys battery | grep -E '^ *(level|AC powered|USB powered|Wireless powered):'" > $d/morning-battery.txt
   if command grep -q 'powered: true' $N/*/evening-battery.txt(N[1]); then
-    vrow 579-614-battery SKIP "ночь на зарядке: Doze не было (§7 ответ 5)" - "evening-battery.txt"
+    vrow 579-614-battery SKIP "ночь на зарядке: Doze не было" - "evening-battery.txt"
   else
     lvl0=$(awk '/level/{print $2}' $N/*/evening-battery.txt(N[1])); lvl1=$(awk '/level/{print $2}' $d/morning-battery.txt)
     measure 579-614-battery $([[ -n $lvl0 && -n $lvl1 ]] && echo $((lvl0 - lvl1))) le battery_drop_max "battery level points, evening − morning"

@@ -1,5 +1,5 @@
 {
-  "_doc": "G8 REQUEST/RESPONSE payloads \u2014 byte-exact vs RNS Link.request/response.",
+  "_doc": "REQUEST/RESPONSE payloads \u2014 byte-exact vs RNS Link.request/response.",
   "rns_version": "1.2.5",
   "request_context": 9,
   "response_context": 10,

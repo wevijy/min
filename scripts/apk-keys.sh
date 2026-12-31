@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# The keys the released APK is signed with (TASK-79).
+# The keys the released APK is signed with.
 #
 #   scripts/apk-keys.sh make DIR          three new keys in a new DIR/apk.p12
 #   scripts/apk-keys.sh sign DIR IN OUT   the APK IN, signed again, as OUT
@@ -16,7 +16,7 @@
 set -euo pipefail
 
 die() { echo "apk-keys: $1" >&2; exit 1; }
-[ $# -ge 2 ] || { sed -n '3,16p' "$0" >&2; exit 2; }
+[ $# -ge 2 ] || { sed -n '3,15p' "$0" >&2; exit 2; }
 WHAT="$1" DIR="$2"
 STORE="$DIR/apk.p12"
 

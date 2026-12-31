@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""TASK-628 acceptance of the server build, run by hand (not in the gate:
-it builds an image, minutes of compiling).
+"""Acceptance of the server build, run by hand.
+
+Not in the gate: it builds an image, minutes of compiling.
 
     python3 deploy/check_server_build.py [--engine podman|docker|both] [--image NAME]
 

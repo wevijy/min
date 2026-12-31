@@ -14,7 +14,7 @@
 set -euo pipefail
 
 die() { echo "release-keys: $1" >&2; exit 1; }
-[ $# -ge 2 ] || { sed -n '3,14p' "$0" >&2; exit 2; }
+[ $# -ge 2 ] || { sed -n '3,13p' "$0" >&2; exit 2; }
 WHAT="$1" DIR="$2"
 # The namespace is SIGN_NAMESPACE of install.sh.
 NAMESPACE=min-node

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""TASK-877 acceptance: the app's calls put a node on a server over SSH. Run by
-hand (not in the gate: it starts containers with systemd and sshd inside).
+"""Acceptance: the app's calls put a node on a server over SSH. Run by hand.
+
+Not in the gate: it starts containers with systemd and sshd inside.
 
     podman build -f deploy/Containerfile -t min-node .
     cargo build -p min-ffi --example install_node

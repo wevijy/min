@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Runs the reference Python rnsd with an isolated config for the interop smoke test
-# of Step 1c. Listens on 127.0.0.1:4242 as a TCPServerInterface, without transport mode
-# (we are not a relay) and without dynamic_mtu (workaround for MTU compatibility Issue #92).
+# Runs the reference Python rnsd with an isolated config, for e2e_via_rnsd.sh.
+# Min cannot talk to it any more (see there). Listens on 127.0.0.1:4242 as a
+# TCPServerInterface, relays announces between its clients, and has dynamic_mtu
+# off (a workaround for an MTU mismatch, issue 92).
 
 set -euo pipefail
 

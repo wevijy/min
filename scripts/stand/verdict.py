@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""The verdict file of a stand scene (TASK-821, plan §2.1 step 6).
+"""The verdict file of a stand scene.
 
 `verdict.tsv` holds one row per check: `item  status  value  threshold  source`,
 status one of PASS, FAIL, SKIP, PERSON. The first row is the frame (`frame`),
@@ -8,8 +8,8 @@ the last line the count. Exit code of `finish`: 1 on any FAIL, on a missing or
 failed frame and when no check ran (PASS + FAIL = 0).
 
 An instrument that read nothing fails: an empty value or an empty journal is
-`FAIL` with the value `прибор пуст`, never a PASS of "the event did not happen"
-.
+`FAIL` with the value `прибор пуст`, never a PASS of "the event did not
+happen".
 
 usage:
   verdict.py row     <tsv> <item> <status> <value> <threshold> <source>

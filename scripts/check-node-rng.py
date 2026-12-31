@@ -109,7 +109,7 @@ ALLOWED = {
     ("crates/min-node/src/pathfinder.rs", "rand::rng"): (2, "id+cli", "path-request tag; CLI retry jitter"),
     ("crates/min-node/src/pq_bundle_session.rs", "rand::rng"): (1, "crypto", "challenge"),
     ("crates/min-node/src/pq_link.rs", "rand::rng"): (1, "crypto", "PQ Link salt"),
-    ("crates/min-node/src/welcome_forwarders.rs", "rand::rng"): (1, "open", "Welcome forwarders pick: decides who sends; TASK-767 open item"),
+    ("crates/min-node/src/welcome_forwarders.rs", "rand::rng"): (1, "open", "Welcome forwarders pick: decides who sends"),  # TASK-767
     ("crates/min-store/src/files.rs", "rand::random"): (2, "crypto", "file id and file key"),
 }
 

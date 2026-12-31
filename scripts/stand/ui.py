@@ -26,7 +26,7 @@ usage: ui.py <serial> <cmd> [arg] [--timeout S] [--any-foreground]
   fg                   print 1 when Min is the top resumed activity, else 0
 
 <text> is either literal text or a resource reference — `@string/net_wifi_title`
-or `@plurals/svc_people_nearby`, or several joined by `|` (TASK-821, hook K1). A reference matches the
+or `@plurals/svc_people_nearby`, or several joined by `|`. A reference matches the
 string in every locale of `android/app/src/main/res/values*/strings.xml`, so a
 scene written once runs on an English and a Russian phone. Format arguments
 (`%1$d`, `%s`) match any value.
@@ -47,7 +47,7 @@ answers, else `adb`. On an emulator a system dialog over Min also goes to
 
 Coordinates come from the nodes' bounds (the screenshot is scaled).
 
-Personal phones (TASK-821 plan §1.1): before every dump the script checks that
+Personal phones: before every dump the script checks that
 Min is the top resumed activity, and the phone hides the name of any other app
 before it answers; when Min is not on top, nothing is dumped and the exit code
 is 3. Of a dump only Min's own nodes are kept. Emulator
@@ -480,7 +480,7 @@ def run(argv) -> int:
     s, cmd = args[0], args[1]
     arg = args[2] if len(args) > 2 else None
     if any_fg and not s.startswith("emulator-"):
-        print("REFUSED: --any-foreground is for emulators only (personal phones, plan §1.1)")
+        print("REFUSED: --any-foreground is for emulators only: on a phone it could read other apps")
         return 2
     if cmd == "resolve":
         try:

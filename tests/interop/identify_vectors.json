@@ -1,5 +1,5 @@
 {
-  "_doc": "G7 LINK_IDENTIFY proof_data golden \u2014 byte-exact vs RNS.Link.identify (Link.py:459-475).",
+  "_doc": "LINK_IDENTIFY proof_data golden \u2014 byte-exact vs RNS.Link.identify (Link.py:459-475).",
   "rns_version": "1.2.5",
   "linkidentify_context": 251,
   "pubkey_len": 64,

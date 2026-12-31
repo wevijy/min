@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["pandas", "matplotlib"]
 # ///
-"""SIM-1 S5: sweep analytics over summary.json of several run_scenario runs.
+"""Sweep analytics over summary.json of several run_scenario runs.
 
 Each argument is a run directory with summary.json (the artifact of
 ``cargo run -p min-sim --release --example run_scenario``). The run label =
@@ -14,7 +14,7 @@ Example::
 
     uv run viz/plots.py target/sim-out/sweep-loss-* --out target/sim-out/sweep.png
 
-SIM-2 P2 S1: a multi-seed campaign is drawn from ``campaign.json`` — there the
+A multi-seed campaign is drawn from ``campaign.json`` — there the
 median and quartiles are already computed, so the spread band is honest, not
 'joined the dots'::
 

@@ -1,38 +1,28 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Min Android dev-loop helper (Phase 4e).
+# Min Android dev-loop helper.
 #
-#   ./scripts/min-android-devloop.sh build            — debug APK
-#   ./scripts/min-android-devloop.sh install           — APK → connected device + adb reverse
-#   ./scripts/min-android-devloop.sh host <identity>   — bring up a local node (TCP :4242) as a peer
-#   ./scripts/min-android-devloop.sh ip                — LAN IP (for device↔device / phone↔laptop)
-#   ./scripts/min-android-devloop.sh emulator          — boot x86_64 AVD min_test (Stand A, no hardware)
+#   ./scripts/min-android-devloop.sh build             debug APK
+#   ./scripts/min-android-devloop.sh install           APK → connected device + adb reverse
+#   ./scripts/min-android-devloop.sh host <identity>   a node on this computer (TCP :4242) to talk to
+#   ./scripts/min-android-devloop.sh ip                this computer's address on the local network
+#   ./scripts/min-android-devloop.sh emulator          boot the x86_64 AVD min_test, no phone needed
 #
-# Stand A (PC + emulator, fully autonomous — no phone): `emulator` brings up
-# the x86_64 AVD, then `install` (debug APK, multi-ABI incl. x86_64) + `host`. The emulator
-# does NOT cover radio/camera/biometrics — for those use variant B (phone over USB).
-# Gotcha: globally ANDROID_HOME=/opt/android-sdk (without the android-35 image); the image and
-# the AVD are in ~/Android/Sdk, so below we EXPLICITLY override env + pass -sysdir,
-# otherwise FATAL "Broken AVD system path".
+# With an emulator or a phone over USB:
+#   1) cargo build -p min-cli
+#   2) `build`, then `emulator` (or plug the phone in), then `install`;
+#      it maps the device's 127.0.0.1:4242 to this computer
+#   3) `host pc`: the node starts, its chat is in the same terminal
+#   4) in the app: Settings → Network → Add node → 127.0.0.1:4242
+#   5) type /card in the chat and open the link it prints on the device:
+#        adb shell "am start -a android.intent.action.VIEW -d '<link>'"
+#      It works once and adds this computer's node to the app's contacts.
+#   6) write to it from the app: the chat prints the text and the address it
+#      came from; `/to <address>`, then a line, answers
+# The emulator does not cover the radio, the camera and biometrics.
 #
-# The CANONICAL dev loop for 4e is variant B (phone + laptop node).
-# Pure device↔device on the same Wi-Fi (blueprint §4e) is NOT yet supported by the UI:
-# NetSettings can only client-connect, there is no start_listen button (deferred
-# to P5/4f). For device↔device you can bring up listen by hand on one device:
-#   adb shell am startservice -n org.min.android/.service.MinService \
-#       -a org.min.android.START_LISTEN
-# but the standard 4e test path is variant B below.
-#
-#   B. Phone + laptop (the canonical 4e dev loop):
-#      1) laptop:  ./scripts/min-android-devloop.sh host alice
-#      2) phone over USB:  ./scripts/min-android-devloop.sh install
-#         (sets adb reverse tcp:4242 → laptop:4242)
-#      3) in the app: Settings → Network → 127.0.0.1:4242 → Connect
-#      4) Nearby → "alice" appears → Add → chat → send a message
-#      5) the laptop log shows the incoming `[lxmf ...]`
-#      6) reply from the laptop:  ./target/debug/min send --identity alice \
-#             --to <phone_destination_hex> "hello back"
-#         (the phone hex is shown in the app: Settings→Account)
+# ANDROID_HOME_LOCAL is the SDK that holds the emulator and its android-35
+# image (~/Android/Sdk by default), whatever ANDROID_HOME says.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APK="$ROOT/android/app/build/outputs/apk/debug/app-debug.apk"
@@ -74,6 +64,6 @@ case "${1:-}" in
     echo ">>> emulator ready (boot_completed=1)"
     ;;
   *)
-    sed -n '2,30p' "$0"
+    sed -n '3,25p' "$0"
     ;;
 esac

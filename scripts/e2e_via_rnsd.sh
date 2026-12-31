@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# e2e of Step 3c: Alice ↔ Bob via an rnsd relay WITHOUT a pre-shared --to-pub.
+# Alice ↔ Bob via an rnsd relay WITHOUT a pre-shared --to-pub.
+#
+# Kept as a record of an old check, and it fails today: Min's packets have been
+# its own since the post-quantum cutover, and Reticulum's rnsd drops them.
 #
 # Flow:
 #  1. rnsd starts with enable_transport=yes (scripts/rnsd-test.sh).
@@ -9,7 +12,7 @@
 #     to rnsd and gets a path-response (an announce from rnsd) with Alice's public key.
 #  4. Bob encrypts the LXMF and sends data via rnsd → Alice prints `[lxmf verified]`.
 #
-# Closes the known limit of Step 2: without a path-request Bob had to know the pub key in advance.
+# Without a path-request Bob had to know the pub key in advance.
 #
 # Requires: accounts alice and bob in ~/.config/min/ (`min identity-create --name alice`).
 
@@ -34,6 +37,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
+echo "note: this check fails today: Min and Reticulum's rnsd no longer understand each other" >&2
 echo "==> [1/4] starting rnsd (logs → $RNSD_LOG)"
 "$RNSD_TEST" >"$RNSD_LOG" 2>&1 &
 RNSD_PID=$!

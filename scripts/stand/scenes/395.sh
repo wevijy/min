@@ -11,7 +11,7 @@
 median() { print -l -- "$@" | sort -n | awk '{a[NR]=$1} END{print (NR%2)?a[(NR+1)/2]:(a[NR/2]+a[NR/2+1])/2}' }
 scene_run() {
   local N=$(cfg n 5) TO=$(cfg near_timeout_s 180) mode r i s t0 vals bad
-  vrow 570 SKIP "нужен пустой профиль: на личных телефонах нельзя" - "plan §3"
+  vrow 570 SKIP "нужен пустой профиль: на личных телефонах нельзя" - "personal phones hold chats"
   if ! attached A B; then skip_rows "нужен телефон (A и B)" 395-wifi 395-ble; return; fi
   if ! has_cfg peer_A; then skip_rows "нужен --set peer_A=…" 395-wifi 395-ble; return; fi
   typeset -A was

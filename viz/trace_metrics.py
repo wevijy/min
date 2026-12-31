@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["pandas"]
 # ///
-"""SIM-CAMPAIGN-1 (G2): trace-derived metrics of run_scenario runs.
+"""Trace-derived metrics of run_scenario runs.
 
 Each argument — a run directory with summary.json + trace.ndjson. Computes
 what is absent from the summary: time-to-first-delivery, announce convergence,

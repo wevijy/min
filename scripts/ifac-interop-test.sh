@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# IFAC Slice 4 — operational interop verification against a LIVE python-rnsd.
+# Interface access codes (IFAC) against a LIVE python-rnsd.
 #
-# NOT a repeat of the wire red-line (closed by Slice 1: 5 golden byte-exact vs python-rns).
+# Kept as a record of an old check, and it fails today: Min's packets have been
+# its own since the post-quantum cutover, and Reticulum's rnsd drops them.
+# The code itself is checked against Reticulum's own vectors in
+# crates/min-transport/tests/ifac_compat.rs.
+#
 # This is a differential smoke test: "does our IFAC wiring really talk to a real
 # rnsd". The control is one varied bit: the IFAC config of the Min side.
 #
@@ -130,6 +134,7 @@ run_scenario() {  # $1 = label, $2 = ifac|noifac, $3 = expect found|absent
 [[ -x "$MIN_BIN" ]] || { echo "no $MIN_BIN — cargo build -p min-cli"; exit 1; }
 [[ -x "$RNS_BIN" ]] || { echo "no rnsd: $RNS_BIN"; exit 1; }
 
+echo "note: this check fails today: Min and Reticulum's rnsd no longer understand each other" >&2
 echo "IFAC interop differential — net='$NET_NAME' size=${IFAC_BITS}b port=$PORT"
 echo "min=$MIN_BIN  rnsd=$RNS_BIN"
 echo

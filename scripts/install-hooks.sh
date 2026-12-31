@@ -6,5 +6,5 @@ set -euo pipefail
 TREE="$(git rev-parse --show-toplevel)"
 git -C "$TREE" config core.hooksPath .githooks
 echo "hooks installed: core.hooksPath = .githooks"
-echo "  pre-commit  scripts/gate.sh fast    (fmt + mods + spdx + tasks + secrets, no compilation, ~2.6s)"
-echo "  pre-push    scripts/gate.sh rust    (dormant until a remote exists)"
+echo "  pre-commit  scripts/gate.sh fast    (formatting and checks of the files, nothing is compiled)"
+echo "  pre-push    scripts/gate.sh quick   (a branch) or rust (a release tag v*), then supply"

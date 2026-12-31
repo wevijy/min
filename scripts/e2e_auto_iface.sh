@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# e2e AutoInterface (Step 3d) on one machine via network namespaces.
+# Two nodes find each other on a local network, on one machine: network
+# namespaces stand for the two computers.
 #
 # Creates two `ip netns` (ns_a/ns_b) joined by a veth pair. Each side has
 # its own fe80::* link-local address → two-process discovery works (unlike
 # a single physical wlan0, where both processes see one link-local).
 #
-# Requires `sudo`. Removes the namespaces and the veth afterwards.
+# Requires `sudo` and accounts alice and bob (`min identity-create --name alice`).
+# Removes the namespaces and the veth afterwards.
 
 set -euo pipefail
 
@@ -122,14 +124,10 @@ echo
 
 # Quick verification summary
 echo "===== verification ====="
-ALICE_SEES_BOB=$(grep -c 'peer connected (auto)' "$LOG_A" || true)
-BOB_SEES_ALICE=$(grep -c 'peer connected (auto)' "$LOG_B" || true)
-ALICE_RX_ANN=$(grep -c 'announce from peer (auto)' "$LOG_A" || true)
-BOB_RX_ANN=$(grep -c 'announce from peer (auto)' "$LOG_B" || true)
+ALICE_SEES_BOB=$(grep -c 'peer connected' "$LOG_A" || true)
+BOB_SEES_ALICE=$(grep -c 'peer connected' "$LOG_B" || true)
 echo "  alice  peer_connected count: $ALICE_SEES_BOB"
 echo "  bob    peer_connected count: $BOB_SEES_ALICE"
-echo "  alice  announce_rx    count: $ALICE_RX_ANN"
-echo "  bob    announce_rx    count: $BOB_RX_ANN"
 
 if (( ALICE_SEES_BOB >= 1 && BOB_SEES_ALICE >= 1 )); then
     echo "  RESULT: ✓ peer discovery succeeded"
