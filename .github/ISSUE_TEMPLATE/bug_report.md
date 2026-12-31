@@ -20,11 +20,13 @@ Steps. If it only happens sometimes, say how often out of how many attempts;
 ## Environment
 
 - Commit or build:
-- Device and Android version (or: host OS for `min-cli`):
+- Device and Android version (or: the system `min` runs on):
 - Transports enabled (BLE / Wi-Fi / TCP):
 - Was a node involved?
 
 ## Logs
 
-`adb logcat` around the moment, or the node's `tracing` output. Redact
-addresses and message contents if they are real.
+From the app: Settings → About → Share diagnostics. It shows everything that
+will leave the phone before you send it. From a node: what `min` printed, or
+`min-node log` on a server. Redact addresses and message contents if they are
+real.
