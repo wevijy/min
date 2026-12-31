@@ -98,15 +98,15 @@ struct BleArgs {
     #[arg(long, default_value_t = false, conflicts_with_all = ["server", "listen"])]
     ble: bool,
     /// Which BLE roles to take (`both` by default). One role at a time
-    /// tells which of the phone's roles a field run exercised.
+    /// shows which side of a connection fails.
     #[arg(long, value_enum, requires = "ble")]
     ble_role: Option<BleRoleArg>,
     /// The BlueZ adapter (`hci0`); the default adapter otherwise.
     #[arg(long, requires = "ble")]
     adapter: Option<String>,
-    /// When our central writes its RX label: `before` the challenge (the
-    /// default, which today's Android peripheral needs) or `after` the
-    /// proof (the Android central's order).
+    /// For testing: when this side, as the central, writes its connection
+    /// label, `before` the challenge (the default) or `after` the proof.
+    /// The Android app takes either.
     #[arg(long, value_enum, requires = "ble")]
     ble_label_order: Option<LabelOrderArg>,
 }
@@ -144,14 +144,19 @@ enum Command {
         /// Name of the saved identity. If not set, a new one is generated.
         #[arg(long)]
         name: Option<String>,
+        /// Application name of the destination (without a dot). With
+        /// `--app lxmf --aspect delivery` the destination is the address
+        /// messages are sent to.
         #[arg(long, default_value = "min")]
         app: String,
+        /// Aspects of the destination (may be repeated). Without dots.
         #[arg(long)]
         aspect: Vec<String>,
     },
-    /// Send an announce packet to a TCP server (for example, the reference rnsd).
+    /// Send one announce packet to a Min node over plain TCP and exit, for
+    /// testing. It comes from a throwaway identity made for this one run.
     Announce {
-        /// Server address: host:port (for example, 127.0.0.1:4242).
+        /// Node address: host:port (for example, 127.0.0.1:4242).
         #[arg(long)]
         server: String,
         /// Application name (without a dot).
@@ -164,8 +169,9 @@ enum Command {
         #[arg(long, default_value = "")]
         app_data: String,
     },
-    /// Connect to a server and print incoming announces.
+    /// Connect to a Min node over plain TCP and print incoming announces.
     Listen {
+        /// Node address: host:port (for example, 127.0.0.1:4242).
         #[arg(long)]
         server: String,
         /// How many seconds to listen. 0 = forever (until Ctrl-C or the peer closes).
@@ -174,18 +180,20 @@ enum Command {
     },
     /// Long-lived process: announce self, listen for incoming announces and LXMF messages.
     ///
-    /// One of `--server` (TCP client to a remote peer / rnsd), `--listen`
-    /// (start our own TCP server) or `--auto --device <ifname>` (AutoInterface
-    /// multicast peer discovery + UDP data plane) or `--ble` (BLE through
-    /// BlueZ) is required.
+    /// One of `--server` (TCP client to a remote node), `--listen` (start our
+    /// own TCP server), `--auto` (find nodes on the local network by multicast
+    /// and talk to them over UDP) or `--ble` (BLE through BlueZ) is required.
+    /// `--auto` and `--ble` may go together.
     Run {
         /// Name of the persistent identity (the account's nickname).
         #[arg(long)]
         identity: String,
-        /// Connect as a client to a remote peer/rnsd. Mutually exclusive with `--listen`/`--auto`.
+        /// Connect as a client to a remote node, host:port. Mutually exclusive
+        /// with `--listen`, `--auto` and `--ble`.
         #[arg(long, conflicts_with_all = ["listen", "auto"])]
         server: Option<String>,
-        /// Start a TCP server and accept incoming peers. Exclusive with `--server`/`--auto`.
+        /// Start a TCP server on this ip:port and accept incoming peers.
+        /// Mutually exclusive with `--server`, `--auto` and `--ble`.
         #[arg(long, conflicts_with_all = ["server", "auto"])]
         listen: Option<String>,
         /// Start AutoInterface (multicast peer discovery). Every suitable
@@ -193,8 +201,8 @@ enum Command {
         /// Mutually exclusive with `--server` and `--listen`.
         #[arg(long, default_value_t = false, conflicts_with_all = ["server", "listen"])]
         auto: bool,
-        /// The BLE mode and its flags. Boxed: the variant is
-        /// large enough already (`clippy::large_enum_variant`).
+        // The BLE mode and its flags. Boxed: the variant is
+        // large enough already (`clippy::large_enum_variant`).
         #[command(flatten)]
         ble: Box<BleArgs>,
         /// Network interface name for AutoInterface (for example, `wlan0`).
@@ -223,7 +231,7 @@ enum Command {
         // meaning at all (we check the one WE connected to).
         #[arg(long, requires = "server", conflicts_with_all = ["listen", "auto"])]
         expect_id: Option<String>,
-        /// Timeout for waiting for confirmation of `--expect-id` (path response).
+        /// How many seconds to wait for the node named by `--expect-id` to answer.
         #[arg(long, default_value_t = 15)]
         id_timeout: u64,
         /// Bare `n1` — the wrapper without TLS. Switched off:
@@ -273,7 +281,7 @@ enum Command {
         #[arg(long, default_value_t = 300)]
         frame_ms: u64,
     },
-    /// Take a phone's contact card in — the link its "Link" button
+    /// Take a phone's contact card in — the link its "Copy link" button
     /// copies (`min://intro?c=…`); `-` reads it from stdin.
     CardAdd {
         /// Name of the persistent identity (the account's nickname).
@@ -310,7 +318,7 @@ enum Command {
         /// repeatable, tried in the order given after `--host`/`--port`. The
         /// host defaults to `--host`; the mark limits the road to one kind of
         /// network. Example: `--also 443/wifi` for closed Wi-Fi that lets
-        /// only 443 out.
+        /// only 443 out. Needs `--tls`.
         #[arg(long, value_parser = AlsoProfile::parse)]
         also: Vec<AlsoProfile>,
         /// The `n=` label: a signature of who gives the link, NOT the node name.
@@ -326,22 +334,24 @@ enum Command {
         #[arg(long, conflicts_with = "wrap")]
         tls: bool,
     },
-    /// Establish a Link with the responder: LINKREQUEST → LRPROOF → verify the signature,
-    /// then derive the session key. Uses a direct TCP connection (without rnsd).
+    /// Set up a Link with a node, for testing: send the link request, check the
+    /// signature of the proof that comes back, derive the session key and send
+    /// one test message. Goes over a direct plain TCP connection to the node.
     Link {
         /// Name of the initiator's persistent identity (our identity).
         #[arg(long)]
         identity: String,
-        /// Responder address: host:port (our server or rnsd).
+        /// Address of the node: host:port (`min run --listen` there).
         #[arg(long)]
         server: String,
         /// Hex destination_hash of the responder (24 bytes = 48 hex chars), from `min run` there.
         #[arg(long)]
         to: String,
-        /// Responder's long-term public key (64 bytes = 128 hex chars), to verify the signature.
+        /// Responder's long-term public key (64 bytes = 128 hex chars), to verify the signature:
+        /// `public_bytes` of `min identity-show --name …` there.
         #[arg(long)]
         to_pub: String,
-        /// How many seconds to wait for LRPROOF.
+        /// How many seconds to wait for the proof.
         #[arg(long, default_value_t = 10)]
         timeout: u64,
     },
@@ -350,6 +360,7 @@ enum Command {
         /// Name of the sender's persistent identity.
         #[arg(long)]
         identity: String,
+        /// The node to send through: host:port, plain TCP.
         #[arg(long)]
         server: String,
         /// Hex destination_hash of the recipient (24 bytes = 48 hex chars). Taken from `min run`
@@ -947,7 +958,7 @@ fn node_link(
     cfg: &Config,
 ) -> Result<()> {
     if port == 0 {
-        anyhow::bail!("--port is required and must be in the range 1..65535 (§3.8.2 item 1)");
+        anyhow::bail!("--port must be in the range 1..65535");
     }
     link_profiles::check_count(&also)?;
     link_profiles::check_wrapped(&also, tls)?;
@@ -993,13 +1004,13 @@ fn node_link(
     if cfg.transport.mode != min_node::config::TransportMode::On {
         eprintln!(
             "warning: transport.mode != \"on\" — the node does not serve the path to other \
-             peers, so the link is useless as a rendezvous (§3.8.8)"
+             peers, so the link is useless as a rendezvous"
         );
     }
     if !cfg.propagation.enabled {
         eprintln!(
             "note: propagation.enabled = false — `id` is not included in the link \
-             (the mailbox node role is disabled, §3.8.1)"
+             (this node holds no mail for others)"
         );
     }
     Ok(())
@@ -1237,7 +1248,7 @@ async fn run_client(
             Ok(responder) => info!(
                 id = %hex::encode(expect),
                 identity = %responder.hex_hash(),
-                "NET-RENDEZVOUS: node confirmed — the id from the link matched the responder"
+                "node confirmed — the id from the link matched the responder"
             ),
             Err(e) => anyhow::bail!(
                 "node not confirmed: dest_hash {} from the link did not answer within {id_timeout:?}: {e}",
@@ -1479,7 +1490,7 @@ async fn start_ble_leg(
     let guard = run_bluez_radio(port, radio)
         .await
         .context("start the BlueZ radio (is bluetoothd running and the adapter present?)")?;
-    info!("TASK-821: BLE leg up beside the node's other interfaces");
+    info!("BLE leg up beside the node's other interfaces");
     Ok((Iface::Ble(handle), guard))
 }
 
@@ -1679,13 +1690,16 @@ async fn link_initiator(
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     // 3. Send LR and wait for LP.
-    client.send_link_request(&lr).await.context("send LR")?;
+    client
+        .send_link_request(&lr)
+        .await
+        .context("send the link request")?;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
     let lp = loop {
         let now = tokio::time::Instant::now();
         if now >= deadline {
-            anyhow::bail!("timeout: LRPROOF not received within {timeout_secs} s");
+            anyhow::bail!("timeout: no link proof within {timeout_secs} s");
         }
         let remaining = deadline - now;
         match client.recv_packet(remaining).await? {
@@ -1705,7 +1719,7 @@ async fn link_initiator(
     // session key.
     let derived_key = complete_initiated_link(&built.pending, &lp).ok_or_else(|| {
         anyhow::anyhow!(
-            "LP rejected: no signalling, or not signed by the --to-pub long-term Ed25519 key"
+            "link proof rejected: not signed by the --to-pub key, or without the signalling bytes"
         )
     })?;
 
@@ -2197,10 +2211,9 @@ mod tests {
         let _transport = MultiTransport::new(ifaces);
     }
 
-    /// The help is read by people who run a node: it carries no task
-    /// numbers and no names of our design pages.
-    #[test]
-    fn help_carries_no_internal_labels() {
+    /// Every help text of the program and its subcommands, with its place:
+    /// the commands, their arguments and the values an argument takes.
+    fn help_texts() -> Vec<(String, String)> {
         fn collect(cmd: &clap::Command, out: &mut Vec<(String, String)>) {
             let mut add = |place: String, text: Option<&clap::builder::StyledStr>| {
                 out.extend(text.map(|t| (place, t.to_string())));
@@ -2211,12 +2224,57 @@ mod tests {
             for arg in cmd.get_arguments() {
                 let place = format!("{name} --{}", arg.get_id());
                 add(place.clone(), arg.get_help());
-                add(place, arg.get_long_help());
+                add(place.clone(), arg.get_long_help());
+                for value in arg.get_possible_values() {
+                    add(format!("{place} {}", value.get_name()), value.get_help());
+                }
             }
             for sub in cmd.get_subcommands() {
                 collect(sub, out);
             }
         }
+        let mut texts = Vec::new();
+        collect(&<Cli as clap::CommandFactory>::command(), &mut texts);
+        assert!(texts.len() > 60, "only {} help texts seen", texts.len());
+        texts
+    }
+
+    /// Min "does not interoperate with Reticulum networks" (README.md): the
+    /// help must not offer their programs as a peer.
+    #[test]
+    fn help_promises_no_reticulum_peers() {
+        const PROGRAMS: [&str; 4] = ["rnsd", "sideband", "columba", "nomadnet"];
+        let names = |text: &str| {
+            let text = text.to_lowercase();
+            PROGRAMS.iter().any(|p| text.contains(p))
+        };
+        assert!(names("(for example, the reference rnsd)"));
+        let bad: Vec<_> = help_texts().into_iter().filter(|(_, t)| names(t)).collect();
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// Every argument says what it is for.
+    #[test]
+    fn every_argument_has_a_help_text() {
+        let cli = <Cli as clap::CommandFactory>::command();
+        let mut seen = 0;
+        let mut bare = Vec::new();
+        for sub in cli.get_subcommands() {
+            for arg in sub.get_arguments() {
+                seen += 1;
+                if arg.get_help().is_none() {
+                    bare.push(format!("{} --{}", sub.get_name(), arg.get_id()));
+                }
+            }
+        }
+        assert!(seen > 50, "only {seen} arguments seen");
+        assert!(bare.is_empty(), "{bare:?}");
+    }
+
+    /// The help is read by people who run a node: it carries no task
+    /// numbers and no names of our design pages.
+    #[test]
+    fn help_carries_no_internal_labels() {
         // `IFACE-AUTO-LIMITS` is a label, `ML-DSA-65` is not.
         fn has_label(text: &str) -> bool {
             text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
@@ -2230,9 +2288,7 @@ mod tests {
             has_label("see TASK-1") && has_label("IFACE-AUTO-LIMITS") && !has_label("ML-DSA-65")
         );
 
-        let mut texts = Vec::new();
-        collect(&<Cli as clap::CommandFactory>::command(), &mut texts);
-        assert!(texts.len() > 60, "only {} help texts seen", texts.len());
+        let texts = help_texts();
         let bad: Vec<_> = texts.iter().filter(|(_, t)| has_label(t)).collect();
         assert!(
             bad.is_empty(),

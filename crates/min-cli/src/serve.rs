@@ -49,7 +49,7 @@ pub(crate) struct ServeArgs {
     /// the list is replaced). Without a host the node listens on that port
     /// too; with one, the road is the operator's (a second address, a
     /// forward). `--also 443/wifi` serves closed Wi-Fi that lets only 443
-    /// out, while the random high port stays first.
+    /// out, while the random high port stays first. Not with `--plain`.
     #[arg(long, value_parser = AlsoProfile::parse)]
     also: Vec<AlsoProfile>,
     /// What the node does besides relaying; remembered. `relay` at first.
